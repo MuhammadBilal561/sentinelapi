@@ -6,15 +6,16 @@ arguments; the gateway decides, with deterministic server-side controls,
 whether that call is valid, authorized, permitted by policy and eligible to
 run. The model is never the authority that grants permission.
 
-> **Status: Milestone M3 (agent authentication and tool permissions). This is
-> not yet a complete or production-ready security gateway.** Callers must
-> authenticate as an agent, and each agent may use only the tools it has been
-> granted. There is still no policy engine, no approval workflow, no audit
-> log and no tool execution; a call that passes every check gets
-> `501 NOT_IMPLEMENTED`. M3 provides **tool-level permissions only**: it does
-> not restrict which tenant or which individual resource a permitted agent
-> touches. **The service speaks plain HTTP. Run it on loopback only, and never
-> send a credential across a network without TLS.**
+> **Status: Milestone M4.1 (execution foundation; HTTP execution is not
+> enabled yet). This is not yet a complete or production-ready security
+> gateway.** Callers must authenticate as an agent, and each agent may use
+> only the tools it has been granted. There is still no policy engine, no
+> approval workflow, no audit log and no tool execution over HTTP; a call that
+> passes every check still gets `501 NOT_IMPLEMENTED`. Permissions remain
+> **tool-level only**: they do not restrict which tenant or which individual
+> resource a permitted agent touches. **The service speaks plain HTTP. Run it
+> on loopback only, and never send a credential across a network without
+> TLS.**
 
 ## What is implemented
 
@@ -29,6 +30,10 @@ run. The model is never the authority that grants permission.
   **per-agent tool permissions** (`internal/authz`), the agent configuration
   loader (`internal/agents`) and the `sentinelctl` key generator
   (`cmd/sentinelctl`).
+- **M4.1** An **executor foundation** (`internal/executor`): an `Executor`
+  contract, an immutable executor-ID registry and harmless mock
+  implementations for `mock.orders`, `mock.payments` and `mock.accounts`. It
+  is not wired to the HTTP API yet.
 
 ## Request flow in M3
 
@@ -195,7 +200,8 @@ the clear.
   that satisfies the schema.
 - No key expiry, no hot reload and no rate limiting or lockout. Brute-forcing a
   256-bit secret is not feasible, but nothing slows a flood of requests.
-- No policy engine, approvals, audit log or tool execution.
+- No policy engine, approvals or audit log, and no tool execution over HTTP.
+  The M4.1 mocks are not connected to the endpoints.
 - No TLS in the service itself.
 
 ## The tool registry
@@ -227,7 +233,7 @@ Format rationale: [ADR](docs/decisions/ADR-tool-registry-format.md).
 | `name` | Unique. Lowercase dot-separated, same rule as the request envelope (`orders.lookup`), at most 64 characters |
 | `version` | Positive integer |
 | `risk` | `read` or `write` |
-| `executor` | Identifier such as `mock.orders`. **Metadata only**: nothing is instantiated or called |
+| `executor` | Identifier such as `mock.orders`. Trusted metadata: `internal/executor` maps it to an implementation; the HTTP layer does not execute yet |
 | `review_fields` | Top-level argument properties a human reviewer should see |
 | `audit_fields` | Top-level argument properties meant for the audit log |
 | `args_schema` | JSON Schema, rules below |
@@ -239,6 +245,25 @@ schema nesting depth 32, strings 8192 bytes, arrays 256 elements.
 The example registers three tools: `orders.lookup` (read), `payments.refund`
 (write; `amount_cents` is an integer from 1 to 1000000, `reason` at most 200
 characters) and `accounts.close` (write).
+
+### Executor foundation (M4.1)
+
+`internal/executor` defines the `Executor` contract, its `Input`, and its
+`Result`. `Input` separates trusted server metadata (authenticated agent ID,
+server request ID, registered tool name) from caller-controlled arguments that
+passed schema validation, plus the optional idempotency key. Argument values
+such as `tenant_id` do not establish identity or authorization, and executors
+must treat them and any nested values as read-only. The M4.2 dispatch boundary
+must deep-copy the argument tree before calling an executor. An immutable
+`Registry` maps exact executor IDs to implementations; unknown IDs fail
+closed, and IDs come from the trusted tool registry, never from a request
+parameter. It is a separate package that the HTTP handlers do not import.
+
+The only implementations are harmless mocks for the example tools:
+`mock.orders`, `mock.payments` and `mock.accounts`. They return deterministic
+synthetic results, preserve `json.Number` values exactly, and perform no
+network, filesystem, process or database operation. Nothing executes over
+HTTP yet: both tool-call endpoints still answer `501 NOT_IMPLEMENTED`.
 
 ### Startup behaviour
 
@@ -450,8 +475,9 @@ source path, so they do not depend on the working directory.
 **Next (not started)** is the decision layer: policy evaluation and the first
 APPROVED / BLOCKED outcomes, where tenant- and resource-level rules belong.
 After that: single-use approvals bound to exact arguments, a tamper-evident
-audit log, and a mock executor. Key expiry, hot reload and rate limiting are
-also open. M3 deliberately includes none of these.
+audit log, and wiring the M4.1 executor foundation into the execute endpoint.
+Key expiry, hot reload and rate limiting are also open. These remain
+deliberately out of scope so far.
 
 ## License
 
