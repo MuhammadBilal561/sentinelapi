@@ -1,0 +1,37 @@
+{
+  "policy_version": 1,
+  "tool_tenant_fields": [
+    {
+      "tool_name": "accounts.close",
+      "field": "tenant_id"
+    },
+    {
+      "tool_name": "orders.lookup",
+      "field": "tenant_id"
+    },
+    {
+      "tool_name": "payments.refund",
+      "field": "tenant_id"
+    }
+  ],
+  "agents": [
+    {
+      "agent_id": "admin_bot",
+      "allowed_tenants": [
+        "t_demo"
+      ]
+    },
+    {
+      "agent_id": "reader_bot",
+      "allowed_tenants": [
+        "t_demo"
+      ]
+    },
+    {
+      "agent_id": "support_bot",
+      "allowed_tenants": [
+        "t_demo"
+      ]
+    }
+  ]
+}

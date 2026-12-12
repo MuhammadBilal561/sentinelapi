@@ -18,7 +18,7 @@
 // they are not trusted identities. In particular, values such as tenant_id or
 // account_id inside Arguments do not establish authorization identity.
 // Executors must treat Arguments and every nested map, slice and scalar as
-// read-only. M4.2's dispatch boundary must deep-copy the JSON argument tree
+// read-only. A future dispatch boundary must deep-copy the JSON argument tree
 // before calling an executor.
 //
 // # Selection is server-side
@@ -69,8 +69,8 @@ type Input struct {
 	// Schema. They use the strict parser's types, including json.Number for
 	// numbers, but they are not trusted identity: tenant_id, account_id and
 	// similar values do not establish authorization identity. Executors must
-	// treat this map and every nested map, slice and scalar as read-only. The
-	// M4.2 dispatch boundary must deep-copy the JSON argument tree before
+	// treat this map and every nested map, slice and scalar as read-only. A
+	// future dispatch boundary must deep-copy the JSON argument tree before
 	// calling an executor.
 	Arguments map[string]any
 	// IdempotencyKey is the validated caller-supplied key from an execute
