@@ -1,0 +1,26 @@
+{
+  "agents_version": 1,
+  "agents": [
+    {
+      "agent_id": "reader_bot",
+      "keys": [
+        { "key_id": "examplekey0001", "hash": "sha256:00000000000000000000000000000000000000000000000000000000000000a1" }
+      ],
+      "tools": ["orders.lookup"]
+    },
+    {
+      "agent_id": "support_bot",
+      "keys": [
+        { "key_id": "examplekey0002", "hash": "sha256:00000000000000000000000000000000000000000000000000000000000000a2" }
+      ],
+      "tools": ["orders.lookup", "payments.refund"]
+    },
+    {
+      "agent_id": "admin_bot",
+      "keys": [
+        { "key_id": "examplekey0003", "hash": "sha256:00000000000000000000000000000000000000000000000000000000000000a3" }
+      ],
+      "tools": ["accounts.close"]
+    }
+  ]
+}

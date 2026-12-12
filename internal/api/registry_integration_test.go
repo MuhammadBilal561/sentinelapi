@@ -236,7 +236,7 @@ func TestEvaluateAndExecuteValidateSchemasIdentically(t *testing.T) {
 func TestHandlerWithoutRegistryKnowsNoTools(t *testing.T) {
 	health := NewHealth(nil)
 	health.SetReady(true)
-	h := NewHandler(Options{Health: health}) // Registry deliberately nil
+	h := NewHandler(withAuth(Options{Health: health})) // Registry deliberately nil
 	for _, path := range bothEndpoints {
 		rec := postJSON(h, path, call(path, "orders.lookup", lookupArgs))
 		expectError(t, rec, http.StatusNotFound, CodeToolUnknown, "tool_name")
@@ -254,11 +254,11 @@ func TestRegistryErrorsLeakNothing(t *testing.T) {
 	var logs bytes.Buffer
 	health := NewHealth(nil)
 	health.SetReady(true)
-	h := NewHandler(Options{
+	h := NewHandler(withAuth(Options{
 		Health:   health,
 		Registry: testRegistry(),
 		Logger:   slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-	})
+	}))
 
 	requests := []struct {
 		path, body string
@@ -413,6 +413,7 @@ func TestConcurrentToolCalls(t *testing.T) {
 				j := jobs[(w+i)%len(jobs)]
 				req := httptest.NewRequest(http.MethodPost, j.path, strings.NewReader(j.body))
 				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", bearer(agentTester))
 				rec := httptest.NewRecorder()
 				h.ServeHTTP(rec, req)
 				if rec.Code != j.status {

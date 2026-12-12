@@ -6,12 +6,15 @@ arguments; the gateway decides, with deterministic server-side controls,
 whether that call is valid, authorized, permitted by policy and eligible to
 run. The model is never the authority that grants permission.
 
-> **Status: Milestone M2 (tool registry and JSON Schema validation). This is
-> not yet an authenticated or fully operational security gateway.** It does not
-> authenticate callers, authorize agents, evaluate policy, handle approvals,
-> write an audit log, or execute any tool. Calls that pass validation get
-> `501 NOT_IMPLEMENTED`. **It has no authentication: run it on loopback only
-> and never expose it to a network.** It is not production-ready.
+> **Status: Milestone M3 (agent authentication and tool permissions). This is
+> not yet a complete or production-ready security gateway.** Callers must
+> authenticate as an agent, and each agent may use only the tools it has been
+> granted. There is still no policy engine, no approval workflow, no audit
+> log and no tool execution; a call that passes every check gets
+> `501 NOT_IMPLEMENTED`. M3 provides **tool-level permissions only**: it does
+> not restrict which tenant or which individual resource a permitted agent
+> touches. **The service speaks plain HTTP. Run it on loopback only, and never
+> send a credential across a network without TLS.**
 
 ## What is implemented
 
@@ -22,35 +25,178 @@ run. The model is never the authority that grants permission.
   envelope for `POST /v1/tool-calls/evaluate` and `/execute`.
 - **M2** A startup-loaded **tool registry** (`internal/registry`) and
   **JSON Schema validation** of tool arguments (Draft 2020-12).
+- **M3** **Agent authentication** (`internal/authn`, bearer API keys),
+  **per-agent tool permissions** (`internal/authz`), the agent configuration
+  loader (`internal/agents`) and the `sentinelctl` key generator
+  (`cmd/sentinelctl`).
 
-## Request flow in M2
+## Request flow in M3
 
 `POST /v1/tool-calls/evaluate` and `POST /v1/tool-calls/execute` run these
 steps in order and stop at the first failure:
 
-1. Content type, body size and strict JSON parse (M1). Errors: 415, 413, 400.
-2. Envelope shape (M1): `tool_name`, `arguments`, optional `client_request_id`
+1. **Authenticate.** The `Authorization: Bearer <token>` header must hold a
+   valid agent credential. This happens **before the request body is read**, so
+   an anonymous caller costs the parser nothing and learns nothing about it.
+   Every failure gives the same `401 UNAUTHENTICATED`.
+2. Content type, body size and strict JSON parse (M1). Errors: 415, 413, 400.
+3. Envelope shape (M1): `tool_name`, `arguments`, optional `client_request_id`
    and `approval_id`, and `idempotency_key` (forbidden on evaluate, required on
-   execute). Unknown fields are rejected. Error: 400 `INVALID_REQUEST`.
-3. **Is the tool registered?** If not: `404 TOOL_UNKNOWN`.
-4. **Do the arguments satisfy the tool's schema?** If not:
+   execute). Unknown fields, including `agent_id` or `roles`, are rejected.
+   Error: 400 `INVALID_REQUEST`.
+4. **Authorize.** Has this agent been granted this exact tool name? If not:
+   `403 PERMISSION_DENIED`.
+5. Is the tool registered? If not: `404 TOOL_UNKNOWN`. (See the note below.)
+6. Do the arguments satisfy the tool's schema? If not:
    `400 ARGS_SCHEMA_INVALID`.
-5. Otherwise `501 NOT_IMPLEMENTED`. Nothing is authorized, approved or run.
-
-Responses never echo argument values, schema text or schema paths. The error
-for invalid arguments is deliberately fixed text; it says *that* the arguments
-are invalid, not *why*. (Operator-useful detail appears only in startup errors
-about the registry file, which contain no request data.)
+7. Otherwise `501 NOT_IMPLEMENTED`. Nothing is approved or run.
 
 ```json
-{"request_id":"req_...","error":{"code":"TOOL_UNKNOWN","message":"The requested tool is not registered.","field":"tool_name"}}
+{"request_id":"req_...","error":{"code":"UNAUTHENTICATED","message":"Authentication is required or the credentials are not valid."}}
+{"request_id":"req_...","error":{"code":"PERMISSION_DENIED","message":"The agent is not permitted to use this tool.","field":"tool_name"}}
 {"request_id":"req_...","error":{"code":"ARGS_SCHEMA_INVALID","message":"The tool arguments do not satisfy the tool's schema.","field":"arguments"}}
 ```
 
-**Schema validation is not authorization.** A call that passes step 4 is
-merely well-formed for that tool. It says nothing about who is asking or
-whether they may do it. `accounts.close` is registered in the example although
-no authorization exists yet. M3 and later add that.
+A 401 also carries `WWW-Authenticate: Bearer`. The `GET /healthz` and
+`GET /readyz` endpoints need no credential, and wrong-method and unknown-path
+responses (405, 404) are produced by the router before authentication; they
+reveal only the fixed route list.
+
+**Authorization comes before the registry lookup and before schema
+validation.** An agent without a grant for a tool gets `403` whether or not the
+tool exists, so a caller cannot discover which tools are registered, and it
+never sees a schema error for a tool it may not use. Because startup refuses
+any grant for an unregistered tool, `404 TOOL_UNKNOWN` cannot be reached over
+HTTP with a consistent configuration; the check is kept as defense in depth.
+Consequence for developers: a mistyped tool name is a `403`, not a `404`.
+
+**Where the identity comes from.** Only the verified credential. The server
+turns it into an identity that no other code can construct, and the
+authorization step receives that identity from the request context. An
+`agent_id`, role, header such as `X-Agent-ID`, cookie or query parameter sent by
+the caller is never consulted, and an `agent_id` in the JSON body is an unknown
+field and is rejected.
+
+Responses never echo argument values, schema text or schema paths, and never
+say why authentication failed.
+
+**Authentication, authorization and schema validation are three separate
+checks.** Passing one says nothing about the others: a valid credential is not
+a permission, and a permitted, well-formed call is not yet approved.
+
+## Agents, credentials and permissions
+
+### Credentials
+
+An agent authenticates with an API key presented as a bearer token:
+
+```
+Authorization: Bearer sapi_<key_id>.<secret>
+```
+
+The secret is 32 random bytes from `crypto/rand`. The server stores only its
+SHA-256 hash, never the token, and compares in constant time. A fast hash is
+appropriate because the secret is a random 256-bit value, not a password a
+person chose. The token is shown once, when generated, and cannot be recovered.
+
+Why not JWT or OAuth? A single gateway with a short list of agents does not need
+token issuance, expiry, signature algorithms or key distribution, and each of
+those is added attack surface and a new dependency. See
+[ADR-agent-authentication](docs/decisions/ADR-agent-authentication.md).
+
+### Generating a key
+
+```powershell
+go run ./cmd/sentinelctl new-key -agent support_bot
+```
+
+It prints the token once and a `{ "key_id": ..., "hash": ... }` entry. Hand the
+token to the agent through a secret manager, and paste the entry into that
+agent's `keys` list. `sentinelctl` writes no files and makes no network calls.
+
+### agents.json
+
+Required. Set `AGENT_CONFIG_PATH`; there is **no default** and the service will
+not start without it. See `examples/config/agents.example.json`, whose hashes
+are placeholders that no token can match:
+
+```json
+{
+  "agents_version": 1,
+  "agents": [
+    {
+      "agent_id": "support_bot",
+      "keys": [
+        { "key_id": "examplekey0002", "hash": "sha256:00...00a2" }
+      ],
+      "tools": ["orders.lookup", "payments.refund"]
+    }
+  ]
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `agent_id` | Unique. 3-64 characters: a lowercase letter, then lowercase letters, digits or `_` |
+| `keys` | 1 to 4 entries. Several keys let you rotate with an overlap |
+| `key_id` | Unique across the whole file. 8-32 characters from `a-z0-9`. Public; not a secret |
+| `hash` | `sha256:` plus 64 lowercase hex digits. No other algorithm; a hash may belong to one key only |
+| `tools` | 1 to 64 exact tool names, each of which must exist in the tool registry. No wildcards, no prefixes, no roles |
+
+The loader uses the same strict JSON parser as everything else: unknown
+fields, duplicate keys, a byte-order mark, a file over 256 KiB or more than 64
+agents are refused. **Any problem stops startup** (exit code 2) before the
+service listens; nothing is served from a partial file. Error messages name the
+file and the problem and never repeat a hash or a token.
+
+Permissions are explicit allow-lists, and everything not listed is denied. The
+**same list applies to both endpoints**: `evaluate` and `execute` use one set of
+grants. Permissions live in `agents.json`, never in the tool registry.
+
+Rotating a key: add a second entry for the agent, deploy, move the agent to the
+new token, then delete the old entry and restart. Revoking a key means deleting
+its entry and restarting; there is no hot reload.
+
+### Handling agents.json and tokens
+
+- **Never commit a real `agents.json` or any token.** The `.gitignore` ignores
+  `agents.json` and `*.agents.json`; keep the real file outside the repository
+  anyway, for example under a directory only the service account can read.
+- Treat the file as sensitive even though it holds only hashes: it reveals
+  which agents exist and what they may do. A hash cannot be turned back into a
+  token as long as the secret is random and long, which is why `sentinelctl` is
+  the only supported way to make a key; never invent a secret by hand.
+- Never put a token in source code, a container image, a ticket, a chat, a
+  shell history or a command line that other users can list. Store it in a
+  secret manager and inject it at run time.
+- The service does not read or write the file after startup, and cannot check
+  or change its permissions; set them yourself.
+- If a token leaks, remove its key entry and restart, then issue a new key.
+
+### Transport security
+
+**Bearer tokens are only safe on a channel nobody can read.** M3 serves plain
+HTTP and has no TLS. `HTTP_ADDR` accepts a literal loopback IP address only:
+`127.0.0.1` or `[::1]` (the default is `127.0.0.1:8080`). Empty hosts,
+hostnames (including `localhost`), wildcard addresses such as `0.0.0.0` and
+`[::]`, and all non-loopback IP addresses are rejected at startup. This M3
+server has no option to bind a private network interface.
+
+For any remote connection, terminate TLS in a reverse proxy that runs on the
+same host as the service and connects to it through the loopback listener. The
+proxy must listen only on HTTPS, and a credential must never cross a network in
+the clear.
+
+### What M3 does not provide
+
+- **Tool-level permissions only.** There is no tenant-level or resource-level
+  authorization. `tenant_id`, `order_id` and the like are ordinary arguments. An
+  agent that may call `payments.refund` may call it for any tenant and any order
+  that satisfies the schema.
+- No key expiry, no hot reload and no rate limiting or lockout. Brute-forcing a
+  256-bit secret is not feasible, but nothing slows a flood of requests.
+- No policy engine, approvals, audit log or tool execution.
+- No TLS in the service itself.
 
 ## The tool registry
 
@@ -159,13 +305,15 @@ converted to `float64`. Tests cover boundaries and 20+ digit integers.
 
 ## Configuration
 
-All variables are optional. An unset or empty variable uses its default.
+All variables are optional except `AGENT_CONFIG_PATH`, which has no default.
+An unset or empty optional variable uses its default.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `HTTP_ADDR` | `127.0.0.1:8080` | Listen address, `host:port` (port `0` picks a free port) |
+| `HTTP_ADDR` | `127.0.0.1:8080` | Listen address; literal loopback IP only: `127.0.0.1` or `[::1]`, as `host:port` (port `0` picks a free port) |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `TOOL_REGISTRY_PATH` | `examples/config/tools.json` | Tool registry file (relative paths resolve against the working directory) |
+| `AGENT_CONFIG_PATH` | none, **required** | Agent configuration file: agents, key hashes and tool permissions |
 | `HTTP_READ_HEADER_TIMEOUT` | `5s` | Time allowed to read request headers |
 | `HTTP_READ_TIMEOUT` | `10s` | Time allowed to read the whole request |
 | `HTTP_WRITE_TIMEOUT` | `15s` | Time allowed to write the response |
@@ -173,24 +321,43 @@ All variables are optional. An unset or empty variable uses its default.
 | `SHUTDOWN_TIMEOUT` | `10s` | Maximum time to drain on shutdown |
 
 Durations use Go syntax such as `500ms`, `5s` or `2m` and must be greater than
-zero. The default address is loopback only; do not bind `0.0.0.0` while there
-is no authentication.
+zero. `HTTP_ADDR` must be a literal loopback IP address; the default is
+`127.0.0.1:8080`. The service has authentication but no TLS, so remote clients
+must reach it through a TLS reverse proxy on the same host, which connects
+through the loopback listener.
 
 Logs contain request ID, method, path, status and duration. They never contain
-request bodies, headers, query strings, credentials or argument values.
+request bodies, headers (so never the `Authorization` header), query strings,
+tokens, hashes or argument values. M3 adds no extra log line for failed
+authentication or denied permission; the access log's status code (401, 403)
+is the only trace, and it is not an audit log.
 
 ## Run on Windows (PowerShell)
 
-From the repository root:
+The service needs an agent configuration, so create one first. From the
+repository root:
 
 ```powershell
+# 1. Generate a key. Copy the TOKEN and the key entry it prints.
+go run ./cmd/sentinelctl new-key -agent support_bot
+
+# 2. Make a private agents.json OUTSIDE the repository. Start from
+#    examples\config\agents.example.json: keep the agent you want, replace its
+#    key entry with the one printed above, and keep only tools you intend to grant.
+New-Item -ItemType Directory -Force "$HOME\sentinel-private" | Out-Null
+Copy-Item examples\config\agents.example.json "$HOME\sentinel-private\agents.json"
+notepad "$HOME\sentinel-private\agents.json"
+
+# 3. Point the service at it and run.
+$env:AGENT_CONFIG_PATH = "$HOME\sentinel-private\agents.json"
 go run ./cmd/sentinelapi
 ```
 
-Or build and run:
+Or build both programs and run them:
 
 ```powershell
 go build -o bin\sentinelapi.exe .\cmd\sentinelapi
+go build -o bin\sentinelctl.exe .\cmd\sentinelctl
 .\bin\sentinelapi.exe
 ```
 
@@ -198,25 +365,52 @@ Use another registry for one run:
 
 ```powershell
 $env:TOOL_REGISTRY_PATH = "C:\path\to\tools.json"
-go run ./cmd/sentinelapi
 ```
+
+If the agent file is missing, malformed, or grants a tool that is not in the
+registry, the service logs `cannot load agent configuration`, exits with code 2
+and does not listen.
 
 ## Try it
 
-With the server running (use `curl.exe`, not the `curl` alias):
+With the server running (use `curl.exe`, not the `curl` alias). Put the token in
+an environment variable for this session only, rather than typing it into every
+command:
 
 ```powershell
-# Valid call: 501 NOT_IMPLEMENTED
-curl.exe -i -X POST http://127.0.0.1:8080/v1/tool-calls/evaluate -H "Content-Type: application/json" --data-raw '{\"tool_name\":\"orders.lookup\",\"arguments\":{\"tenant_id\":\"t_acme\",\"order_id\":\"ord_1042\"}}'
+$env:SENTINEL_TOKEN = "<the token sentinelctl printed>"
+$call = '{"tool_name":"orders.lookup","arguments":{"tenant_id":"t_acme","order_id":"ord_1042"}}'
 
-# Unknown tool: 404 TOOL_UNKNOWN
-curl.exe -i -X POST http://127.0.0.1:8080/v1/tool-calls/evaluate -H "Content-Type: application/json" --data-raw '{\"tool_name\":\"nope.tool\",\"arguments\":{}}'
+# Authenticated, permitted, valid: 501 NOT_IMPLEMENTED
+curl.exe -i -X POST http://127.0.0.1:8080/v1/tool-calls/evaluate -H "Content-Type: application/json" -H "Authorization: Bearer $env:SENTINEL_TOKEN" --data-raw $call
 
-# Invalid arguments (amount over the maximum): 400 ARGS_SCHEMA_INVALID
-curl.exe -i -X POST http://127.0.0.1:8080/v1/tool-calls/evaluate -H "Content-Type: application/json" --data-raw '{\"tool_name\":\"payments.refund\",\"arguments\":{\"tenant_id\":\"t_acme\",\"order_id\":\"ord_1\",\"amount_cents\":1000001,\"reason\":\"x\"}}'
+# No credential: 401 UNAUTHENTICATED
+curl.exe -i -X POST http://127.0.0.1:8080/v1/tool-calls/evaluate -H "Content-Type: application/json" --data-raw $call
+
+# A tool this agent was not granted, or one that does not exist: 403 PERMISSION_DENIED
+curl.exe -i -X POST http://127.0.0.1:8080/v1/tool-calls/evaluate -H "Content-Type: application/json" -H "Authorization: Bearer $env:SENTINEL_TOKEN" --data-raw '{"tool_name":"nope.tool","arguments":{}}'
+
+# Permitted tool, invalid arguments (amount over the maximum): 400 ARGS_SCHEMA_INVALID
+curl.exe -i -X POST http://127.0.0.1:8080/v1/tool-calls/evaluate -H "Content-Type: application/json" -H "Authorization: Bearer $env:SENTINEL_TOKEN" --data-raw '{"tool_name":"payments.refund","arguments":{"tenant_id":"t_acme","order_id":"ord_1","amount_cents":1000001,"reason":"x"}}'
+
+Remove-Item Env:SENTINEL_TOKEN
 ```
 
-If quoting gives trouble, put the JSON in a file and use `--data-binary "@call.json"`.
+On a shared machine, a token passed on a command line can be seen by other
+users; use this only for local development.
+
+The examples above pass JSON containing double quotes straight to `curl.exe`.
+PowerShell 7.3 and later does this correctly. **Windows PowerShell 5.1 and
+older PowerShell 7 versions strip the inner double quotes when calling a native
+program**, so the server would receive invalid JSON (a `400 INVALID_JSON`). If
+you see that, write the JSON to a file and send the file, which works in every
+version:
+
+```powershell
+Set-Content -Path call.json -Encoding ascii -Value $call
+curl.exe -i -X POST http://127.0.0.1:8080/v1/tool-calls/evaluate -H "Content-Type: application/json" -H "Authorization: Bearer $env:SENTINEL_TOKEN" --data-binary "@call.json"
+Remove-Item call.json
+```
 
 ## Test and check
 
@@ -236,6 +430,8 @@ Optional fuzzing (each runs until stopped or the time elapses):
 go test ./internal/canonical -run '^$' -fuzz FuzzParseStrict -fuzztime 30s
 go test ./internal/registry  -run '^$' -fuzz FuzzParseRegistry -fuzztime 30s
 go test ./internal/registry  -run '^$' -fuzz FuzzValidateArguments -fuzztime 30s
+go test ./internal/agents    -run '^$' -fuzz FuzzParseAgents -fuzztime 30s
+go test ./internal/authn     -run '^$' -fuzz FuzzBearerAndAuthenticate -fuzztime 30s
 ```
 
 The race detector needs cgo and a C compiler. On Windows that means a MinGW-w64
@@ -251,10 +447,11 @@ source path, so they do not depend on the working directory.
 
 ## Roadmap
 
-**M3 (not started)** adds the decision layer: agent identity and
-authorization, policy evaluation and the first APPROVED/BLOCKED decisions.
-Later: single-use approvals bound to exact arguments, a tamper-evident audit
-log, and a mock executor. M2 deliberately includes none of these.
+**Next (not started)** is the decision layer: policy evaluation and the first
+APPROVED / BLOCKED outcomes, where tenant- and resource-level rules belong.
+After that: single-use approvals bound to exact arguments, a tamper-evident
+audit log, and a mock executor. Key expiry, hot reload and rate limiting are
+also open. M3 deliberately includes none of these.
 
 ## License
 

@@ -7,7 +7,22 @@ import (
 	"time"
 )
 
+// testAgentConfigPath stands in for AGENT_CONFIG_PATH, which has no default and
+// is required since M3. lookupFrom adds it unless the test sets it itself, so
+// the M0-M2 tests keep exercising only what they were written to exercise.
+// Tests of the requirement itself use lookupExactly.
+const testAgentConfigPath = "agents.json"
+
 func lookupFrom(env map[string]string) LookupFunc {
+	withAgents := map[string]string{EnvAgentConfigPath: testAgentConfigPath}
+	for k, v := range env {
+		withAgents[k] = v
+	}
+	return lookupExactly(withAgents)
+}
+
+// lookupExactly serves exactly the given variables and nothing else.
+func lookupExactly(env map[string]string) LookupFunc {
 	return func(key string) (string, bool) {
 		v, ok := env[key]
 		return v, ok
@@ -28,6 +43,7 @@ func TestLoadDefaults(t *testing.T) {
 		IdleTimeout:       60 * time.Second,
 		ShutdownTimeout:   10 * time.Second,
 		ToolRegistryPath:  "examples/config/tools.json",
+		AgentConfigPath:   testAgentConfigPath,
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)
@@ -41,14 +57,16 @@ func TestLoadEmptyValuesKeepDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if got != Defaults() {
-		t.Fatalf("Load() = %+v, want defaults %+v", got, Defaults())
+	want := Defaults()
+	want.AgentConfigPath = testAgentConfigPath // required, so never part of Defaults
+	if got != want {
+		t.Fatalf("Load() = %+v, want defaults %+v", got, want)
 	}
 }
 
 func TestLoadOverrides(t *testing.T) {
 	got, err := Load(lookupFrom(map[string]string{
-		EnvHTTPAddr:          "0.0.0.0:9090",
+		EnvHTTPAddr:          "127.0.0.1:9090",
 		EnvLogLevel:          "DEBUG",
 		EnvReadHeaderTimeout: "1s",
 		EnvReadTimeout:       "2s",
@@ -56,12 +74,13 @@ func TestLoadOverrides(t *testing.T) {
 		EnvIdleTimeout:       "4m",
 		EnvShutdownTimeout:   "500ms",
 		EnvToolRegistryPath:  "/etc/sentinelapi/tools.json",
+		EnvAgentConfigPath:   "/etc/sentinelapi/agents.json",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 	want := Config{
-		HTTPAddr:          "0.0.0.0:9090",
+		HTTPAddr:          "127.0.0.1:9090",
 		LogLevel:          slog.LevelDebug,
 		ReadHeaderTimeout: time.Second,
 		ReadTimeout:       2 * time.Second,
@@ -69,6 +88,7 @@ func TestLoadOverrides(t *testing.T) {
 		IdleTimeout:       4 * time.Minute,
 		ShutdownTimeout:   500 * time.Millisecond,
 		ToolRegistryPath:  "/etc/sentinelapi/tools.json",
+		AgentConfigPath:   "/etc/sentinelapi/agents.json",
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)
@@ -77,8 +97,8 @@ func TestLoadOverrides(t *testing.T) {
 
 func TestLoadAcceptsValidAddresses(t *testing.T) {
 	for _, addr := range []string{
-		"127.0.0.1:8080", ":8080", "localhost:3000", "[::1]:8080",
-		"my-host.example.com:443", "127.0.0.1:0",
+		"127.0.0.1:8080", "127.0.0.2:8080", "[::1]:8080",
+		"127.0.0.1:0", "127.0.0.1:65535",
 	} {
 		t.Run(addr, func(t *testing.T) {
 			if _, err := Load(lookupFrom(map[string]string{EnvHTTPAddr: addr})); err != nil {
@@ -100,6 +120,12 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"address negative port", map[string]string{EnvHTTPAddr: "127.0.0.1:-1"}, EnvHTTPAddr},
 		{"address bad host", map[string]string{EnvHTTPAddr: "bad host:8080"}, EnvHTTPAddr},
 		{"address with url", map[string]string{EnvHTTPAddr: "http://127.0.0.1:8080"}, EnvHTTPAddr},
+		{"address empty host", map[string]string{EnvHTTPAddr: ":8080"}, EnvHTTPAddr},
+		{"address any IPv4", map[string]string{EnvHTTPAddr: "0.0.0.0:8080"}, EnvHTTPAddr},
+		{"address any IPv6", map[string]string{EnvHTTPAddr: "[::]:8080"}, EnvHTTPAddr},
+		{"address localhost", map[string]string{EnvHTTPAddr: "localhost:8080"}, EnvHTTPAddr},
+		{"address private IPv4", map[string]string{EnvHTTPAddr: "192.168.1.10:8080"}, EnvHTTPAddr},
+		{"address hostname", map[string]string{EnvHTTPAddr: "my-host.example.com:8080"}, EnvHTTPAddr},
 		{"unknown log level", map[string]string{EnvLogLevel: "verbose"}, EnvLogLevel},
 		{"numeric log level", map[string]string{EnvLogLevel: "INFO+2"}, EnvLogLevel},
 		{"malformed read header timeout", map[string]string{EnvReadHeaderTimeout: "soon"}, EnvReadHeaderTimeout},

@@ -26,6 +26,7 @@ const (
 	EnvIdleTimeout       = "HTTP_IDLE_TIMEOUT"
 	EnvShutdownTimeout   = "SHUTDOWN_TIMEOUT"
 	EnvToolRegistryPath  = "TOOL_REGISTRY_PATH"
+	EnvAgentConfigPath   = "AGENT_CONFIG_PATH"
 )
 
 // DefaultToolRegistryPath is where the tool registry is read from when
@@ -50,6 +51,11 @@ type Config struct {
 
 	// ToolRegistryPath is the tool registry JSON file loaded at startup.
 	ToolRegistryPath string
+
+	// AgentConfigPath is the agent configuration file (agents, credential
+	// hashes and tool permissions) loaded at startup. It has no default and
+	// must be set: the service will not start with an implicit set of agents.
+	AgentConfigPath string
 }
 
 // LookupFunc looks up an environment variable, like os.LookupEnv.
@@ -100,6 +106,16 @@ func Load(lookup LookupFunc) (Config, error) {
 		} else {
 			cfg.ToolRegistryPath = v
 		}
+	}
+
+	// The agent configuration has no default: starting without one would mean
+	// either serving without authentication or guessing which file to trust.
+	if v, ok := value(lookup, EnvAgentConfigPath); !ok {
+		errs = append(errs, fmt.Errorf("%s is required: set it to the path of the agent configuration file (see README)", EnvAgentConfigPath))
+	} else if err := validatePath(v); err != nil {
+		errs = append(errs, fmt.Errorf("invalid %s %q: %w", EnvAgentConfigPath, truncate(v, 200), err))
+	} else {
+		cfg.AgentConfigPath = v
 	}
 
 	durations := []struct {
@@ -187,9 +203,11 @@ func parsePositiveDuration(v string) (time.Duration, error) {
 	return d, nil
 }
 
-// validateAddr checks a host:port listen address. The host may be empty
-// (all interfaces), an IP address or a hostname. Port 0 asks the operating
-// system for a free port.
+// validateAddr checks a host:port listen address. The host must be a literal
+// loopback IP address (IPv4 in 127.0.0.0/8 or IPv6 ::1), because the service
+// speaks plain HTTP and must not be reachable beyond the local host. Empty
+// hosts, hostnames and non-loopback addresses are refused. Port 0 asks the
+// operating system for a free port.
 func validateAddr(v string) error {
 	host, port, err := net.SplitHostPort(v)
 	if err != nil {
@@ -198,36 +216,12 @@ func validateAddr(v string) error {
 	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return errors.New("port must be a number between 0 and 65535")
 	}
-	if host != "" && !validHost(host) {
-		return errors.New("host is not a valid IP address or hostname")
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return errors.New("host must be a literal IP address, for example 127.0.0.1 or [::1]")
+	}
+	if !ip.IsLoopback() {
+		return errors.New("host must be a loopback address (127.0.0.0/8 or ::1)")
 	}
 	return nil
-}
-
-func validHost(host string) bool {
-	if _, err := netip.ParseAddr(host); err == nil {
-		return true
-	}
-	return validHostname(host)
-}
-
-func validHostname(host string) bool {
-	if len(host) > 253 {
-		return false
-	}
-	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 {
-			return false
-		}
-		if label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for _, r := range label {
-			isAlnum := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
-			if !isAlnum && r != '-' {
-				return false
-			}
-		}
-	}
-	return true
 }

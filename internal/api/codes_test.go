@@ -120,19 +120,25 @@ func TestErrorSpecsAreWellFormed(t *testing.T) {
 }
 
 // TestParserEndpointsReachNoDecisionOrExecutionCode guards the promise that
-// these handlers only validate. Non-test code in the api package may import the
-// standard library and exactly two packages of this module, internal/canonical
-// and internal/registry. It may not import any third-party package directly
-// (the JSON Schema library stays behind the registry), and no package whose
-// name suggests authorization, policy, approval, audit, storage, a gateway or
-// an executor, so it cannot reach a decision or an execution path.
+// these handlers only validate, authenticate and check tool permissions.
+// Non-test code in the api package may import the standard library and exactly
+// four packages of this module: internal/canonical, internal/registry (M2) and
+// internal/authn and internal/authz (M3). It may not import any third-party
+// package directly (the JSON Schema library stays behind the registry), nor
+// internal/agents (the loader belongs to startup, not to request handling), nor
+// any package whose name suggests policy, approval, audit, storage, a gateway,
+// an executor or configuration, so it cannot reach a decision or an execution
+// path. M3 removed "authz" from the banned names because the permission check
+// now lives there on purpose; every other ban is unchanged.
 func TestParserEndpointsReachNoDecisionOrExecutionCode(t *testing.T) {
 	const module = "github.com/MuhammadBilal561/sentinelapi/"
 	allowed := map[string]bool{
 		module + "internal/canonical": true,
 		module + "internal/registry":  true,
+		module + "internal/authn":     true,
+		module + "internal/authz":     true,
 	}
-	banned := []string{"executor", "policy", "approval", "authz", "audit", "store", "gateway", "config"}
+	banned := []string{"executor", "policy", "approval", "audit", "store", "gateway", "config", "agents"}
 
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {
@@ -150,7 +156,7 @@ func TestParserEndpointsReachNoDecisionOrExecutionCode(t *testing.T) {
 		for _, imp := range f.Imports {
 			path, _ := strconv.Unquote(imp.Path.Value)
 			if strings.HasPrefix(path, module) && !allowed[path] {
-				t.Errorf("%s imports %s; M2 handlers may only use internal/canonical and internal/registry", name, path)
+				t.Errorf("%s imports %s; handlers may only use internal/canonical, registry, authn and authz", name, path)
 			}
 			if !strings.HasPrefix(path, module) && strings.Contains(strings.SplitN(path, "/", 2)[0], ".") {
 				t.Errorf("%s imports third-party package %s; the api package may only import the standard library and this module", name, path)

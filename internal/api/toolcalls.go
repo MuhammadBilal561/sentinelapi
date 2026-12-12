@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/MuhammadBilal561/sentinelapi/internal/authz"
 	"github.com/MuhammadBilal561/sentinelapi/internal/canonical"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
 )
@@ -18,19 +19,36 @@ const MaxRequestBodyBytes = canonical.DefaultMaxInputBytes
 
 // toolCallHandler returns the handler for one tool-call endpoint.
 //
-// Scope (M2): it establishes the input boundary and checks requests against
-// the tool registry, and nothing else. It checks the media type, bounds and
-// reads the body, parses it strictly, validates the request envelope, looks up
-// the tool, validates the arguments against the tool's JSON Schema, and then
-// answers 501 NOT_IMPLEMENTED. It never authenticates, authorizes, makes a
-// decision or executes anything, and it does not reach any package that could.
+// Scope (M3): it establishes the input boundary, checks who is calling and
+// whether that agent may use the tool, and checks the request against the tool
+// registry, and nothing else. In order, it requires an authenticated agent
+// (set by RequireAgent, which has already run), checks the media type, bounds
+// and reads the body, parses it strictly, validates the request envelope,
+// authorizes the agent for the named tool, looks the tool up, validates the
+// arguments against the tool's JSON Schema, and then answers 501
+// NOT_IMPLEMENTED. It never makes an approval or blocking decision and never
+// executes anything, and it does not reach any package that could.
 //
-// A nil registry behaves like an empty one: every well-formed request names an
-// unknown tool. The handler fails closed rather than skipping validation.
+// Authorization comes before the registry lookup and before argument
+// validation on purpose. An agent that may not use a tool is told 403 whether
+// or not the tool exists, so it cannot learn which tools are registered, and
+// it never sees a schema error for a tool it may not call.
 //
-// There is no authentication yet: run it only on loopback.
-func toolCallHandler(kind callKind, reg *registry.Registry, logger *slog.Logger) http.HandlerFunc {
+// Authorization here is per tool name only. It knows nothing about tenants or
+// individual resources.
+//
+// A nil registry behaves like an empty one and a nil authorizer denies every
+// agent: the handler fails closed rather than skipping a check.
+func toolCallHandler(kind callKind, reg *registry.Registry, authorizer *authz.Authorizer, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// 0. An authenticated agent. RequireAgent normally guarantees this; the
+		// check makes a route that was wired up without it fail closed.
+		principal, ok := PrincipalFromContext(r.Context())
+		if !ok {
+			writeUnauthenticated(w, r)
+			return
+		}
+
 		// 1. Media type, before a single body byte is read.
 		if !isJSONContentType(r.Header.Values("Content-Type")) {
 			writeCode(w, r, CodeUnsupportedMediaType)
@@ -71,14 +89,23 @@ func toolCallHandler(kind callKind, reg *registry.Registry, logger *slog.Logger)
 			return
 		}
 
-		// 6. The tool must be registered. The name has already passed the
-		// envelope's strict ASCII rule.
+		// 6. The agent must be granted this tool. The name has already passed
+		// the envelope's strict ASCII rule. Nothing about the registry has been
+		// consulted yet, so a missing tool and a forbidden tool look the same.
+		if err := authorizer.Authorize(principal, env.ToolName); err != nil {
+			writeCodeField(w, r, CodePermissionDenied, fieldToolName)
+			return
+		}
+
+		// 7. The tool must be registered. Startup checks every grant against
+		// the registry, so an authorized tool is always registered; this stays
+		// as defense in depth.
 		if !reg.Has(env.ToolName) {
 			writeCodeField(w, r, CodeToolUnknown, fieldToolName)
 			return
 		}
 
-		// 7. The arguments must satisfy the tool's JSON Schema. The error is
+		// 8. The arguments must satisfy the tool's JSON Schema. The error is
 		// opaque on purpose: nothing about the schema or the argument values
 		// goes into the response or the log.
 		if err := reg.ValidateArguments(env.ToolName, env.Arguments); err != nil {
@@ -95,8 +122,9 @@ func toolCallHandler(kind callKind, reg *registry.Registry, logger *slog.Logger)
 			return
 		}
 
-		// 8. Structurally valid and schema valid. Decisions are not implemented
-		// yet (M3), so nothing is approved, blocked or executed.
+		// 9. Authenticated, permitted for this tool, structurally valid and
+		// schema valid. Approval and policy decisions are not implemented, so
+		// nothing is approved, blocked or executed.
 		writeCode(w, r, CodeNotImplemented)
 	}
 }
