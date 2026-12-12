@@ -30,14 +30,18 @@ type result struct {
 func newToolHandler() http.Handler {
 	h := NewHealth(nil)
 	h.SetReady(true)
-	return NewHandler(Options{Health: h, Registry: testRegistry()})
+	return NewHandler(withAuth(Options{Health: h, Registry: testRegistry()}))
 }
 
+// post sends a request authenticated as the broadly permitted test agent, so
+// the M1/M2 tests keep testing what they were written to test. Tests of
+// authentication itself build their own requests (see auth_test.go).
 func post(h http.Handler, path, contentType, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	req.Header.Set("Authorization", bearer(agentTester))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -187,6 +191,7 @@ func TestContentTypeHandling(t *testing.T) {
 
 	t.Run("reject duplicate Content-Type headers", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, evaluatePath, strings.NewReader(validEval))
+		req.Header.Set("Authorization", bearer(agentTester))
 		req.Header.Add("Content-Type", "application/json")
 		req.Header.Add("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
@@ -226,6 +231,7 @@ func TestContentTypeIsCheckedBeforeTheBodyIsRead(t *testing.T) {
 	h := newToolHandler()
 	body := &countingReader{b: []byte(" "), left: -1}
 	req := httptest.NewRequest(http.MethodPost, evaluatePath, body)
+	req.Header.Set("Authorization", bearer(agentTester))
 	req.Header.Set("Content-Type", "text/plain")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -282,6 +288,7 @@ func TestBodyLimitDoesNotDependOnContentLength(t *testing.T) {
 	t.Run("unknown length (chunked) over the limit", func(t *testing.T) {
 		body := &countingReader{b: []byte(" "), left: limit + 10}
 		req := httptest.NewRequest(http.MethodPost, evaluatePath, body)
+		req.Header.Set("Authorization", bearer(agentTester))
 		req.Header.Set("Content-Type", "application/json")
 		if req.ContentLength != -1 {
 			t.Fatalf("test setup: ContentLength = %d, want -1", req.ContentLength)
@@ -294,6 +301,7 @@ func TestBodyLimitDoesNotDependOnContentLength(t *testing.T) {
 	t.Run("unknown length at the limit is accepted", func(t *testing.T) {
 		raw := padded(limit)
 		req := httptest.NewRequest(http.MethodPost, evaluatePath, io.NopCloser(strings.NewReader(raw)))
+		req.Header.Set("Authorization", bearer(agentTester))
 		req.Header.Set("Content-Type", "application/json")
 		if req.ContentLength != -1 {
 			t.Fatalf("test setup: ContentLength = %d, want -1", req.ContentLength)
@@ -306,6 +314,7 @@ func TestBodyLimitDoesNotDependOnContentLength(t *testing.T) {
 	t.Run("Content-Length that understates the body", func(t *testing.T) {
 		raw := padded(limit + 1)
 		req := httptest.NewRequest(http.MethodPost, evaluatePath, strings.NewReader(raw))
+		req.Header.Set("Authorization", bearer(agentTester))
 		req.Header.Set("Content-Type", "application/json")
 		req.ContentLength = 100 // a lie
 		rec := httptest.NewRecorder()
@@ -318,6 +327,7 @@ func TestEndlessBodyIsNeverReadUnbounded(t *testing.T) {
 	h := newToolHandler()
 	body := &countingReader{b: []byte(" "), left: -1}
 	req := httptest.NewRequest(http.MethodPost, evaluatePath, body)
+	req.Header.Set("Authorization", bearer(agentTester))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -332,6 +342,7 @@ func TestDeclaredOversizeBodyIsRefusedWithoutReading(t *testing.T) {
 	h := newToolHandler()
 	body := &countingReader{b: []byte(" "), left: -1}
 	req := httptest.NewRequest(http.MethodPost, evaluatePath, body)
+	req.Header.Set("Authorization", bearer(agentTester))
 	req.Header.Set("Content-Type", "application/json")
 	req.ContentLength = 10 << 30 // 10 GiB declared
 	rec := httptest.NewRecorder()
@@ -613,6 +624,7 @@ func TestRequestIDIsServerGeneratedOnToolCallErrors(t *testing.T) {
 	seen := map[string]bool{}
 	for i := 0; i < 30; i++ {
 		req := httptest.NewRequest(http.MethodPost, evaluatePath, strings.NewReader(`{`))
+		req.Header.Set("Authorization", bearer(agentTester))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(RequestIDHeader, "client-chosen-id")
 		req.Header.Set("X-Request-Id", "client-chosen-id")
@@ -635,16 +647,19 @@ func TestToolCallLogsContainNoRequestData(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	health := NewHealth(logger)
 	health.SetReady(true)
-	h := NewHandler(Options{Logger: logger, Health: health})
+	h := NewHandler(withAuth(Options{Logger: logger, Health: health}))
 
 	req := httptest.NewRequest(http.MethodPost, evaluatePath+"?token=QUERYCANARY",
 		strings.NewReader(`{"tool_name":"a","arguments":{"secret":"BODYCANARY"},"agent_id":"AGENTCANARY"}`))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer HEADERCANARY")
+	// Since M3 the request must be authenticated to reach the body, so the
+	// Authorization header carries a real token. Its text is one of the canaries.
+	req.Header.Set("Authorization", bearer(agentTester))
+	req.Header.Set("X-Api-Key", "HEADERCANARY")
 	h.ServeHTTP(httptest.NewRecorder(), req)
 
 	out := logs.String()
-	for _, canary := range []string{"QUERYCANARY", "BODYCANARY", "AGENTCANARY", "HEADERCANARY"} {
+	for _, canary := range []string{"QUERYCANARY", "BODYCANARY", "AGENTCANARY", "HEADERCANARY", tokenFor(agentTester)} {
 		if strings.Contains(out, canary) {
 			t.Errorf("log leaked %s: %s", canary, out)
 		}
@@ -667,6 +682,7 @@ func TestServerKeepsServingAfterRejectedRequests(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Authorization", bearer(agentTester))
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("request failed: %v", err)
@@ -676,6 +692,41 @@ func TestServerKeepsServingAfterRejectedRequests(t *testing.T) {
 			t.Fatalf("close: %v", err)
 		}
 		return resp.StatusCode
+	}
+
+	// An over-limit body is refused before it has been fully sent, so the server
+	// answers 413 and closes the connection while the client is still writing.
+	// Depending on timing the client then sees the 413 or a reset connection
+	// ("connection reset by peer", "broken pipe"); both are the server refusing
+	// the body, and the second is a property of TCP, not of the handler. This
+	// test used to fail intermittently (roughly 1 run in 25 under -race, also
+	// before M3) because it required the 413 to arrive. sendOversize retries a
+	// reset a few times and still requires 413 whenever a response is received.
+	sendOversize := func(body string) int {
+		var lastErr error
+		for attempt := 0; attempt < 10; attempt++ {
+			req, err := http.NewRequest(http.MethodPost, srv.URL+evaluatePath, strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", bearer(agentTester))
+			resp, err := client.Do(req)
+			if err != nil {
+				msg := err.Error()
+				if strings.Contains(msg, "reset by peer") || strings.Contains(msg, "broken pipe") ||
+					strings.Contains(msg, "forcibly closed") || strings.Contains(msg, "aborted") {
+					lastErr = err
+					continue
+				}
+				t.Fatalf("request failed: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			return resp.StatusCode
+		}
+		t.Fatalf("the oversize request was reset on every one of 10 attempts: %v", lastErr)
+		return 0
 	}
 
 	oversize := validEval + strings.Repeat(" ", MaxRequestBodyBytes)
@@ -689,6 +740,10 @@ func TestServerKeepsServingAfterRejectedRequests(t *testing.T) {
 		{validEval, "text/plain", http.StatusUnsupportedMediaType},
 		{validEval, "application/json", http.StatusNotImplemented},
 	} {
+		send := send
+		if tc.want == http.StatusRequestEntityTooLarge {
+			send = func(body, _ string) int { return sendOversize(body) }
+		}
 		if got := send(tc.body, tc.ct); got != tc.want {
 			t.Fatalf("status = %d, want %d", got, tc.want)
 		}

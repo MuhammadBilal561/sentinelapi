@@ -26,6 +26,7 @@ const (
 	EnvIdleTimeout       = "HTTP_IDLE_TIMEOUT"
 	EnvShutdownTimeout   = "SHUTDOWN_TIMEOUT"
 	EnvToolRegistryPath  = "TOOL_REGISTRY_PATH"
+	EnvAgentConfigPath   = "AGENT_CONFIG_PATH"
 )
 
 // DefaultToolRegistryPath is where the tool registry is read from when
@@ -50,6 +51,11 @@ type Config struct {
 
 	// ToolRegistryPath is the tool registry JSON file loaded at startup.
 	ToolRegistryPath string
+
+	// AgentConfigPath is the agent configuration file (agents, credential
+	// hashes and tool permissions) loaded at startup. It has no default and
+	// must be set: the service will not start with an implicit set of agents.
+	AgentConfigPath string
 }
 
 // LookupFunc looks up an environment variable, like os.LookupEnv.
@@ -100,6 +106,16 @@ func Load(lookup LookupFunc) (Config, error) {
 		} else {
 			cfg.ToolRegistryPath = v
 		}
+	}
+
+	// The agent configuration has no default: starting without one would mean
+	// either serving without authentication or guessing which file to trust.
+	if v, ok := value(lookup, EnvAgentConfigPath); !ok {
+		errs = append(errs, fmt.Errorf("%s is required: set it to the path of the agent configuration file (see README)", EnvAgentConfigPath))
+	} else if err := validatePath(v); err != nil {
+		errs = append(errs, fmt.Errorf("invalid %s %q: %w", EnvAgentConfigPath, truncate(v, 200), err))
+	} else {
+		cfg.AgentConfigPath = v
 	}
 
 	durations := []struct {

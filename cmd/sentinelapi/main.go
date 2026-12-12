@@ -1,9 +1,12 @@
 // Command sentinelapi runs the SentinelAPI HTTP service.
 //
-// Milestone M2: the service serves health endpoints and two parser-only
-// tool-call endpoints that validate requests against a startup-loaded tool
-// registry. It has no authentication, authorization, policy, approval or
-// execution yet and is not a security gateway: run it on loopback only.
+// Milestone M3: the service serves health endpoints and two tool-call
+// endpoints. A caller must present an agent credential; the service checks that
+// the agent may use the named tool, then validates the arguments against the
+// tool's JSON Schema. Both the tool registry and the agent configuration are
+// loaded and checked before the service listens. There is still no policy,
+// approval, audit log or tool execution, no tenant or resource-level
+// authorization, and no TLS: run it on loopback only.
 package main
 
 import (
@@ -18,6 +21,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/MuhammadBilal561/sentinelapi/internal/agents"
 	"github.com/MuhammadBilal561/sentinelapi/internal/api"
 	"github.com/MuhammadBilal561/sentinelapi/internal/config"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
@@ -59,9 +63,26 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 	logger.Info("tool registry loaded", "path", cfg.ToolRegistryPath,
 		"registry_version", reg.Version(), "tools", reg.Len())
 
+	// Load the agents next. Every tool an agent is granted must exist in the
+	// registry just loaded. The error names the file and the problem but never
+	// repeats a credential or a hash.
+	dir, err := agents.Load(cfg.AgentConfigPath, reg.Has)
+	if err != nil {
+		logger.Error("cannot load agent configuration", "path", cfg.AgentConfigPath, "error", err.Error())
+		return exitConfig
+	}
+	logger.Info("agent configuration loaded", "path", cfg.AgentConfigPath,
+		"agents", dir.Agents(), "keys", dir.Keys())
+
 	health := api.NewHealth(logger)
 	srv := &http.Server{
-		Handler:           api.NewHandler(api.Options{Logger: logger, Health: health, Registry: reg}),
+		Handler: api.NewHandler(api.Options{
+			Logger:        logger,
+			Health:        health,
+			Registry:      reg,
+			Authenticator: dir.Authenticator(),
+			Authorizer:    dir.Authorizer(),
+		}),
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		ReadTimeout:       cfg.ReadTimeout,
 		WriteTimeout:      cfg.WriteTimeout,

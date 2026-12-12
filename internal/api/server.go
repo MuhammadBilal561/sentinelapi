@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/MuhammadBilal561/sentinelapi/internal/authn"
+	"github.com/MuhammadBilal561/sentinelapi/internal/authz"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
 )
 
@@ -20,6 +22,12 @@ type Options struct {
 	// immutable and safe for concurrent use. If nil, no tool is registered and
 	// every well-formed tool call is answered with TOOL_UNKNOWN.
 	Registry *registry.Registry
+	// Authenticator verifies agent credentials on the tool-call routes. If nil,
+	// no credential is valid and every tool call is answered with 401.
+	Authenticator *authn.Authenticator
+	// Authorizer holds each agent's allowed tools. If nil, no agent may use any
+	// tool and every authenticated tool call is answered with 403.
+	Authorizer *authz.Authorizer
 }
 
 // NewHandler returns the service's root handler with routing and middleware.
@@ -31,6 +39,10 @@ type Options struct {
 //
 // Middleware order, outermost first: request ID, access log, panic recovery.
 // Recovery sits inside the access log so a recovered panic is logged as a 500.
+// The two tool-call routes are additionally wrapped in RequireAgent, so a
+// request without a valid agent credential is refused before its body is read.
+// The health endpoints stay unauthenticated, and so do the 404 and 405
+// fallbacks, which reveal nothing but the fixed route list.
 func NewHandler(opts Options) http.Handler {
 	logger := opts.Logger
 	if logger == nil {
@@ -47,9 +59,12 @@ func NewHandler(opts Options) http.Handler {
 	mux.HandleFunc("GET /readyz", health.Readiness)
 	mux.HandleFunc("/readyz", methodNotAllowed("GET, HEAD"))
 
-	mux.HandleFunc("POST /v1/tool-calls/evaluate", toolCallHandler(kindEvaluate, opts.Registry, logger))
+	requireAgent := RequireAgent(opts.Authenticator)
+	mux.Handle("POST /v1/tool-calls/evaluate",
+		requireAgent(toolCallHandler(kindEvaluate, opts.Registry, opts.Authorizer, logger)))
 	mux.HandleFunc("/v1/tool-calls/evaluate", methodNotAllowed("POST"))
-	mux.HandleFunc("POST /v1/tool-calls/execute", toolCallHandler(kindExecute, opts.Registry, logger))
+	mux.Handle("POST /v1/tool-calls/execute",
+		requireAgent(toolCallHandler(kindExecute, opts.Registry, opts.Authorizer, logger)))
 	mux.HandleFunc("/v1/tool-calls/execute", methodNotAllowed("POST"))
 
 	mux.HandleFunc("/", notFound)

@@ -76,9 +76,10 @@ func mustFailStartup(t *testing.T, registryPath string) (stdout, stderr string, 
 	addr = freeAddr(t)
 	var out, errOut syncBuffer
 	done := make(chan int, 1)
+	agentsPath := validAgentsPath(t)
 	go func() {
 		done <- run(context.Background(), envLookup(map[string]string{
-			"HTTP_ADDR": addr, "TOOL_REGISTRY_PATH": registryPath,
+			"HTTP_ADDR": addr, "TOOL_REGISTRY_PATH": registryPath, "AGENT_CONFIG_PATH": agentsPath,
 		}), &out, &errOut)
 	}()
 	select {
@@ -92,14 +93,20 @@ func mustFailStartup(t *testing.T, registryPath string) (stdout, stderr string, 
 	return out.String(), errOut.String(), addr
 }
 
-func TestStartupWithValidRegistryServesAllThreeOutcomes(t *testing.T) {
+func TestStartupWithValidRegistryServesTheValidationOutcomes(t *testing.T) {
 	addr, cancel, done, out := startServer(t, "127.0.0.1:0", 3*time.Second)
 	defer func() { cancel(); <-done }()
 	client := newTestClient(t)
 
 	post := func(body string) (int, string) {
 		t.Helper()
-		resp, err := client.Post("http://"+addr+"/v1/tool-calls/evaluate", "application/json", strings.NewReader(body))
+		req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/v1/tool-calls/evaluate", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+testToken(testSupportAgent))
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -119,8 +126,12 @@ func TestStartupWithValidRegistryServesAllThreeOutcomes(t *testing.T) {
 	if code, body := post(ok); code != http.StatusNotImplemented || !strings.Contains(body, "NOT_IMPLEMENTED") {
 		t.Errorf("valid call: %d %s", code, body)
 	}
-	if code, body := post(`{"tool_name":"no.such","arguments":{}}`); code != http.StatusNotFound || !strings.Contains(body, "TOOL_UNKNOWN") {
-		t.Errorf("unknown tool: %d %s", code, body)
+	// Since M3, a tool the agent has no grant for is 403 whether or not it exists.
+	if code, body := post(`{"tool_name":"no.such","arguments":{}}`); code != http.StatusForbidden || !strings.Contains(body, "PERMISSION_DENIED") {
+		t.Errorf("unregistered tool: %d %s", code, body)
+	}
+	if code, body := post(`{"tool_name":"accounts.close","arguments":{}}`); code != http.StatusForbidden || !strings.Contains(body, "PERMISSION_DENIED") {
+		t.Errorf("registered but not granted: %d %s", code, body)
 	}
 	if code, body := post(`{"tool_name":"orders.lookup","arguments":{"tenant_id":"bad","order_id":"ord_1"}}`); code != http.StatusBadRequest || !strings.Contains(body, "ARGS_SCHEMA_INVALID") {
 		t.Errorf("invalid args: %d %s", code, body)
@@ -199,7 +210,7 @@ func TestStartupErrorHasNoSecretsOrFileContents(t *testing.T) {
 
 func TestDefaultRegistryPathIsRelativeToWorkingDirectory(t *testing.T) {
 	addr := freeAddr(t)
-	env := map[string]string{"HTTP_ADDR": addr}
+	env := map[string]string{"HTTP_ADDR": addr, "AGENT_CONFIG_PATH": validAgentsPath(t)}
 
 	// From a directory without the example file, the default path fails closed.
 	t.Chdir(t.TempDir())
@@ -230,7 +241,7 @@ func TestDefaultRegistryPathIsRelativeToWorkingDirectory(t *testing.T) {
 func TestInvalidRegistryPathValueIsAConfigurationError(t *testing.T) {
 	var out, errOut syncBuffer
 	code := run(context.Background(), envLookup(map[string]string{
-		"HTTP_ADDR": "127.0.0.1:0", "TOOL_REGISTRY_PATH": "tools\x00.json",
+		"HTTP_ADDR": "127.0.0.1:0", "TOOL_REGISTRY_PATH": "tools\x00.json", "AGENT_CONFIG_PATH": validAgentsPath(t),
 	}), &out, &errOut)
 	if code != exitConfig || !strings.Contains(errOut.String(), "TOOL_REGISTRY_PATH") || out.String() != "" {
 		t.Fatalf("code=%d stderr=%q stdout=%q", code, errOut.String(), out.String())

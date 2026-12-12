@@ -2,12 +2,17 @@
 # is a plain Go command that you can run directly (see README.md).
 
 BINARY := bin/sentinelapi
+CTL_BINARY := bin/sentinelctl
 
 .PHONY: all fmt fmt-check vet test race fuzz build run check
 
-# Fuzz the strict JSON parser for 30 seconds.
+# Fuzz each target for 30 seconds (go test accepts one -fuzz target per run).
 fuzz:
 	go test -run '^$$' -fuzz FuzzParseStrict -fuzztime 30s ./internal/canonical
+	go test -run '^$$' -fuzz FuzzParseRegistry -fuzztime 30s ./internal/registry
+	go test -run '^$$' -fuzz FuzzValidateArguments -fuzztime 30s ./internal/registry
+	go test -run '^$$' -fuzz FuzzParseAgents -fuzztime 30s ./internal/agents
+	go test -run '^$$' -fuzz FuzzBearerAndAuthenticate -fuzztime 30s ./internal/authn
 
 all: check
 
@@ -29,6 +34,7 @@ race:
 
 build:
 	go build -o $(BINARY) ./cmd/sentinelapi
+	go build -o $(CTL_BINARY) ./cmd/sentinelctl
 
 run:
 	go run ./cmd/sentinelapi
