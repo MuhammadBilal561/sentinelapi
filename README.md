@@ -6,16 +6,17 @@ arguments; the gateway decides, with deterministic server-side controls,
 whether that call is valid, authorized, permitted by policy and eligible to
 run. The model is never the authority that grants permission.
 
-> **Status: Milestone M4.1 (execution foundation; HTTP execution is not
-> enabled yet). This is not yet a complete or production-ready security
-> gateway.** Callers must authenticate as an agent, and each agent may use
-> only the tools it has been granted. There is still no policy engine, no
-> approval workflow, no audit log and no tool execution over HTTP; a call that
-> passes every check still gets `501 NOT_IMPLEMENTED`. Permissions remain
-> **tool-level only**: they do not restrict which tenant or which individual
-> resource a permitted agent touches. **The service speaks plain HTTP. Run it
-> on loopback only, and never send a credential across a network without
-> TLS.**
+> **Status: Milestone M4.2 (tenant policy foundation; not wired to HTTP yet).
+> This is not yet a complete or production-ready security gateway.** Callers
+> must authenticate as an agent, and each agent may use only the tools it has
+> been granted. `internal/policy` can now make deterministic tenant-level
+> decisions from a strict configuration, but the HTTP API does not call it.
+> There is still no approval workflow, no audit log and no tool execution over
+> HTTP; a call that passes every existing check still gets
+> `501 NOT_IMPLEMENTED`. The API remains **tool-level only**: policy does not
+> yet restrict which tenant or which individual resource a permitted agent
+> touches. **The service speaks plain HTTP. Run it on loopback only, and never
+> send a credential across a network without TLS.**
 
 ## What is implemented
 
@@ -34,8 +35,13 @@ run. The model is never the authority that grants permission.
   contract, an immutable executor-ID registry and harmless mock
   implementations for `mock.orders`, `mock.payments` and `mock.accounts`. It
   is not wired to the HTTP API yet.
+- **M4.2** A **tenant policy foundation** (`internal/policy`): an immutable,
+  deterministic, fail-closed decision engine with a strict versioned
+  configuration. It returns `ALLOW` for permitted reads, `REQUIRE_APPROVAL` for
+  permitted writes, and `DENY` for everything unknown or missing. It is a
+  library only and is not wired into the HTTP API or executor.
 
-## Request flow in M3
+## Request flow in M3 (unchanged in M4.2)
 
 `POST /v1/tool-calls/evaluate` and `POST /v1/tool-calls/execute` run these
 steps in order and stop at the first failure:
@@ -55,6 +61,11 @@ steps in order and stop at the first failure:
 6. Do the arguments satisfy the tool's schema? If not:
    `400 ARGS_SCHEMA_INVALID`.
 7. Otherwise `501 NOT_IMPLEMENTED`. Nothing is approved or run.
+
+The M4.2 policy engine is **not part of this flow yet**: no policy file is
+loaded by the server, no policy decision is made over HTTP, and an
+authenticated, authorized, schema-valid request still stops at step 7. The
+library is documented below.
 
 ```json
 {"request_id":"req_...","error":{"code":"UNAUTHENTICATED","message":"Authentication is required or the credentials are not valid."}}
@@ -194,14 +205,16 @@ the clear.
 
 ### What M3 does not provide
 
-- **Tool-level permissions only.** There is no tenant-level or resource-level
-  authorization. `tenant_id`, `order_id` and the like are ordinary arguments. An
-  agent that may call `payments.refund` may call it for any tenant and any order
-  that satisfies the schema.
+- **Tool-level permissions only over HTTP.** There is no tenant-level or
+  resource-level authorization in the request path. The M4.2 policy library
+  below can evaluate tenant grants, but the API does not call it.
+  `tenant_id`, `order_id` and the like remain ordinary arguments. An agent that
+  may call `payments.refund` may call it for any tenant and any order that
+  satisfies the schema.
 - No key expiry, no hot reload and no rate limiting or lockout. Brute-forcing a
   256-bit secret is not feasible, but nothing slows a flood of requests.
-- No policy engine, approvals or audit log, and no tool execution over HTTP.
-  The M4.1 mocks are not connected to the endpoints.
+- No approvals or audit log, and no tool execution over HTTP. The M4.1 mocks
+  are not connected to the endpoints.
 - No TLS in the service itself.
 
 ## The tool registry
@@ -253,10 +266,10 @@ characters) and `accounts.close` (write).
 server request ID, registered tool name) from caller-controlled arguments that
 passed schema validation, plus the optional idempotency key. Argument values
 such as `tenant_id` do not establish identity or authorization, and executors
-must treat them and any nested values as read-only. The M4.2 dispatch boundary
-must deep-copy the argument tree before calling an executor. An immutable
-`Registry` maps exact executor IDs to implementations; unknown IDs fail
-closed, and IDs come from the trusted tool registry, never from a request
+must treat them and any nested values as read-only. Any future dispatch
+boundary must deep-copy the argument tree before calling an executor. An
+immutable `Registry` maps exact executor IDs to implementations; unknown IDs
+fail closed, and IDs come from the trusted tool registry, never from a request
 parameter. It is a separate package that the HTTP handlers do not import.
 
 The only implementations are harmless mocks for the example tools:
@@ -264,6 +277,70 @@ The only implementations are harmless mocks for the example tools:
 synthetic results, preserve `json.Number` values exactly, and perform no
 network, filesystem, process or database operation. Nothing executes over
 HTTP yet: both tool-call endpoints still answer `501 NOT_IMPLEMENTED`.
+
+### Tenant policy foundation (M4.2)
+
+`internal/policy` is a standalone, immutable decision engine. It is **not
+loaded by the server and not called by the HTTP API or executor**. It answers
+one question: may this authenticated agent perform this already-authorized
+tool call for the requested tenant, and does the write need human approval?
+
+The ordering is deliberate: **M3 tool authorization comes before policy**. An
+`ALLOW` from policy never grants a tool, never bypasses a future approval, and
+never authorizes execution. The outcomes are exact:
+
+- `ALLOW`: the authenticated agent has the exact tenant grant and the trusted
+  tool risk is `read`. Processing may continue to later controls.
+- `REQUIRE_APPROVAL`: the grant is present and the trusted tool risk is
+  `write`. A human approval workflow does not exist yet.
+- `DENY`: the principal is zero, the agent has no policy entry, the tool has
+  no mapping, arguments are missing, the tenant field is missing or not a
+  string, the grant does not match exactly, or the risk is unknown. Everything
+  unlisted is denied.
+
+Identity comes only from `authn.Principal`. Tool name and risk come only from
+the trusted `registry.ToolInfo`. Argument values such as `agent_id`,
+`tenant_id`, `risk` or executor IDs cannot override either. The engine reads
+the tenant from the configured top-level argument field using exact,
+case-sensitive comparison against the agent's explicit allow-list. There are
+no wildcards and grants are not inherited between agents. This is
+tenant-level policy only: it does not prove that an order or account belongs
+to the tenant. A trusted resource-ownership check belongs in a later milestone.
+
+The strict configuration is versioned and is shown in
+`examples/config/policy.example.json`:
+
+```json
+{
+  "policy_version": 1,
+  "tool_tenant_fields": [
+    { "tool_name": "orders.lookup", "field": "tenant_id" }
+  ],
+  "agents": [
+    { "agent_id": "reader_bot", "allowed_tenants": ["t_demo"] }
+  ]
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `policy_version` | Must be the integer `1` |
+| `tool_name` | Unique. Must be a registered tool, checked through a trusted registry callback |
+| `field` | Required. Top-level argument field: 1-64 characters, starting with a lowercase letter, then lowercase letters, digits or `_` |
+| `agent_id` | Unique. Same rule as `agents.json` |
+| `allowed_tenants` | 1 to 64 unique exact tenant IDs: `t_` plus 1-32 lowercase letters or digits |
+
+The loader uses the strict JSON parser: unknown fields, duplicate keys, a
+byte-order mark, a file over 256 KiB, more than 64 agent policies, more than 64
+tool mappings, more than 64 tenants per agent, strings over 256 bytes or
+nesting deeper than four levels are refused. Every configured tool must exist
+in the registry; the loader is handed a trusted lookup function rather than
+reading request data. A nil lookup fails closed. Configuration errors identify
+the location and problem without echoing tenant IDs, tool names or argument
+values, and decisions contain only fixed reason codes.
+
+There is intentionally **no `POLICY_CONFIG_PATH`** and no startup or HTTP
+wiring in M4.2. No policy file is read when the service starts.
 
 ### Startup behaviour
 
@@ -456,6 +533,7 @@ go test ./internal/canonical -run '^$' -fuzz FuzzParseStrict -fuzztime 30s
 go test ./internal/registry  -run '^$' -fuzz FuzzParseRegistry -fuzztime 30s
 go test ./internal/registry  -run '^$' -fuzz FuzzValidateArguments -fuzztime 30s
 go test ./internal/agents    -run '^$' -fuzz FuzzParseAgents -fuzztime 30s
+go test ./internal/policy    -run '^$' -fuzz FuzzParsePolicy -fuzztime 30s
 go test ./internal/authn     -run '^$' -fuzz FuzzBearerAndAuthenticate -fuzztime 30s
 ```
 
@@ -472,12 +550,13 @@ source path, so they do not depend on the working directory.
 
 ## Roadmap
 
-**Next (not started)** is the decision layer: policy evaluation and the first
-APPROVED / BLOCKED outcomes, where tenant- and resource-level rules belong.
-After that: single-use approvals bound to exact arguments, a tamper-evident
-audit log, and wiring the M4.1 executor foundation into the execute endpoint.
-Key expiry, hot reload and rate limiting are also open. These remain
-deliberately out of scope so far.
+M4.2 provides the tenant policy foundation, but it is not wired into the
+request path. **Next** is connecting that existing engine to authenticated,
+authorized requests and exposing deterministic decisions over HTTP. After that:
+single-use approvals bound to exact arguments, a tamper-evident audit log, a
+trusted resource-ownership check, and wiring the M4.1 executor foundation into
+the execute endpoint. Key expiry, hot reload and rate limiting are also open.
+These remain deliberately out of scope so far.
 
 ## License
 
