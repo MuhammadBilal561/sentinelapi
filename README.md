@@ -176,12 +176,16 @@ its entry and restarting; there is no hot reload.
 ### Transport security
 
 **Bearer tokens are only safe on a channel nobody can read.** M3 serves plain
-HTTP and has no TLS. Use it on loopback (`127.0.0.1`, the default) for local
-development. For any remote connection, terminate TLS in front of the service
-with a reverse proxy or load balancer that listens only on HTTPS, keep the
-service itself bound to loopback or a private interface, and never let a
-credential cross a network in the clear. Do not bind `0.0.0.0` without TLS in
-front.
+HTTP and has no TLS. `HTTP_ADDR` accepts a literal loopback IP address only:
+`127.0.0.1` or `[::1]` (the default is `127.0.0.1:8080`). Empty hosts,
+hostnames (including `localhost`), wildcard addresses such as `0.0.0.0` and
+`[::]`, and all non-loopback IP addresses are rejected at startup. This M3
+server has no option to bind a private network interface.
+
+For any remote connection, terminate TLS in a reverse proxy that runs on the
+same host as the service and connects to it through the loopback listener. The
+proxy must listen only on HTTPS, and a credential must never cross a network in
+the clear.
 
 ### What M3 does not provide
 
@@ -306,7 +310,7 @@ An unset or empty optional variable uses its default.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `HTTP_ADDR` | `127.0.0.1:8080` | Listen address, `host:port` (port `0` picks a free port) |
+| `HTTP_ADDR` | `127.0.0.1:8080` | Listen address; literal loopback IP only: `127.0.0.1` or `[::1]`, as `host:port` (port `0` picks a free port) |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `TOOL_REGISTRY_PATH` | `examples/config/tools.json` | Tool registry file (relative paths resolve against the working directory) |
 | `AGENT_CONFIG_PATH` | none, **required** | Agent configuration file: agents, key hashes and tool permissions |
@@ -317,8 +321,10 @@ An unset or empty optional variable uses its default.
 | `SHUTDOWN_TIMEOUT` | `10s` | Maximum time to drain on shutdown |
 
 Durations use Go syntax such as `500ms`, `5s` or `2m` and must be greater than
-zero. The default address is loopback only. The service has authentication but
-no TLS, so do not bind a non-loopback address without TLS in front of it.
+zero. `HTTP_ADDR` must be a literal loopback IP address; the default is
+`127.0.0.1:8080`. The service has authentication but no TLS, so remote clients
+must reach it through a TLS reverse proxy on the same host, which connects
+through the loopback listener.
 
 Logs contain request ID, method, path, status and duration. They never contain
 request bodies, headers (so never the `Authorization` header), query strings,

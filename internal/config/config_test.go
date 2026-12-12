@@ -66,7 +66,7 @@ func TestLoadEmptyValuesKeepDefaults(t *testing.T) {
 
 func TestLoadOverrides(t *testing.T) {
 	got, err := Load(lookupFrom(map[string]string{
-		EnvHTTPAddr:          "0.0.0.0:9090",
+		EnvHTTPAddr:          "127.0.0.1:9090",
 		EnvLogLevel:          "DEBUG",
 		EnvReadHeaderTimeout: "1s",
 		EnvReadTimeout:       "2s",
@@ -80,7 +80,7 @@ func TestLoadOverrides(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 	want := Config{
-		HTTPAddr:          "0.0.0.0:9090",
+		HTTPAddr:          "127.0.0.1:9090",
 		LogLevel:          slog.LevelDebug,
 		ReadHeaderTimeout: time.Second,
 		ReadTimeout:       2 * time.Second,
@@ -97,8 +97,8 @@ func TestLoadOverrides(t *testing.T) {
 
 func TestLoadAcceptsValidAddresses(t *testing.T) {
 	for _, addr := range []string{
-		"127.0.0.1:8080", ":8080", "localhost:3000", "[::1]:8080",
-		"my-host.example.com:443", "127.0.0.1:0",
+		"127.0.0.1:8080", "127.0.0.2:8080", "[::1]:8080",
+		"127.0.0.1:0", "127.0.0.1:65535",
 	} {
 		t.Run(addr, func(t *testing.T) {
 			if _, err := Load(lookupFrom(map[string]string{EnvHTTPAddr: addr})); err != nil {
@@ -120,6 +120,12 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"address negative port", map[string]string{EnvHTTPAddr: "127.0.0.1:-1"}, EnvHTTPAddr},
 		{"address bad host", map[string]string{EnvHTTPAddr: "bad host:8080"}, EnvHTTPAddr},
 		{"address with url", map[string]string{EnvHTTPAddr: "http://127.0.0.1:8080"}, EnvHTTPAddr},
+		{"address empty host", map[string]string{EnvHTTPAddr: ":8080"}, EnvHTTPAddr},
+		{"address any IPv4", map[string]string{EnvHTTPAddr: "0.0.0.0:8080"}, EnvHTTPAddr},
+		{"address any IPv6", map[string]string{EnvHTTPAddr: "[::]:8080"}, EnvHTTPAddr},
+		{"address localhost", map[string]string{EnvHTTPAddr: "localhost:8080"}, EnvHTTPAddr},
+		{"address private IPv4", map[string]string{EnvHTTPAddr: "192.168.1.10:8080"}, EnvHTTPAddr},
+		{"address hostname", map[string]string{EnvHTTPAddr: "my-host.example.com:8080"}, EnvHTTPAddr},
 		{"unknown log level", map[string]string{EnvLogLevel: "verbose"}, EnvLogLevel},
 		{"numeric log level", map[string]string{EnvLogLevel: "INFO+2"}, EnvLogLevel},
 		{"malformed read header timeout", map[string]string{EnvReadHeaderTimeout: "soon"}, EnvReadHeaderTimeout},
