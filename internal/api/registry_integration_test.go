@@ -33,7 +33,7 @@ var bothEndpoints = []string{evaluatePath, executePath}
 // ---------------------------------------------------------------------------
 // The three outcomes after envelope validation
 
-func TestKnownToolWithValidArgumentsIsNotImplemented(t *testing.T) {
+func TestKnownToolWithValidArgumentsIsGovernanceUnavailable(t *testing.T) {
 	h := newToolHandler()
 	tools := map[string]string{
 		"orders.lookup":   lookupArgs,
@@ -44,7 +44,7 @@ func TestKnownToolWithValidArgumentsIsNotImplemented(t *testing.T) {
 		for tool, a := range tools {
 			t.Run(path+" "+tool, func(t *testing.T) {
 				rec := postJSON(h, path, call(path, tool, a))
-				expectError(t, rec, http.StatusNotImplemented, CodeNotImplemented, "")
+				expectError(t, rec, http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 
 				// Registered and schema-valid is still not approved and not run:
 				// no outcome value anywhere, and the body is exactly the error
@@ -67,7 +67,7 @@ func TestHighRiskToolIsStillNotApprovedWithoutAnyPolicy(t *testing.T) {
 	h := newToolHandler()
 	for _, path := range bothEndpoints {
 		rec := postJSON(h, path, call(path, "accounts.close", closeArgs))
-		expectError(t, rec, http.StatusNotImplemented, CodeNotImplemented, "")
+		expectError(t, rec, http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 	}
 }
 
@@ -138,7 +138,7 @@ func TestBoundaryAmountsOverHTTP(t *testing.T) {
 			`{"tenant_id":"t_acme","order_id":"ord_1","amount_cents":`+amount+`,"reason":"x"}`)
 	}
 	for amount, status := range map[string]int{
-		"1": http.StatusNotImplemented, "1000000": http.StatusNotImplemented, "1000000.0": http.StatusNotImplemented,
+		"1": http.StatusServiceUnavailable, "1000000": http.StatusServiceUnavailable, "1000000.0": http.StatusServiceUnavailable,
 		"0": http.StatusBadRequest, "1000001": http.StatusBadRequest, "-5": http.StatusBadRequest,
 	} {
 		rec := postJSON(h, evaluatePath, body(amount))
@@ -201,7 +201,7 @@ func TestEvaluateRejectsAndExecuteRequiresIdempotencyKeyForRegisteredTools(t *te
 
 	// Present and valid: schema validation then decides.
 	rec = postJSON(h, executePath, `{"tool_name":"orders.lookup","arguments":`+lookupArgs+`,"idempotency_key":"key-0001-abcd"}`)
-	expectError(t, rec, http.StatusNotImplemented, CodeNotImplemented, "")
+	expectError(t, rec, http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 	rec = postJSON(h, executePath, `{"tool_name":"orders.lookup","arguments":{},"idempotency_key":"key-0001-abcd"}`)
 	expectError(t, rec, http.StatusBadRequest, CodeArgsSchemaInvalid, "arguments")
 }
@@ -212,9 +212,9 @@ func TestEvaluateAndExecuteValidateSchemasIdentically(t *testing.T) {
 		tool, args string
 		status     int
 	}{
-		{"orders.lookup", lookupArgs, http.StatusNotImplemented},
+		{"orders.lookup", lookupArgs, http.StatusServiceUnavailable},
 		{"orders.lookup", `{"tenant_id":"t_acme"}`, http.StatusBadRequest},
-		{"payments.refund", refundArgs, http.StatusNotImplemented},
+		{"payments.refund", refundArgs, http.StatusServiceUnavailable},
 		{"payments.refund", `{"tenant_id":"t_acme","order_id":"ord_1","amount_cents":2000000,"reason":"x"}`, http.StatusBadRequest},
 		{"nope.nope", `{}`, http.StatusNotFound},
 	}
@@ -321,7 +321,7 @@ func TestUnknownToolResponseIsIdenticalForEveryUnknownName(t *testing.T) {
 func TestEveryRegistryResponseCarriesARequestID(t *testing.T) {
 	h := newToolHandler()
 	bodies := []string{
-		call(evaluatePath, "orders.lookup", lookupArgs),  // 501
+		call(evaluatePath, "orders.lookup", lookupArgs),  // 503
 		call(evaluatePath, "orders.refund", lookupArgs),  // 404
 		call(evaluatePath, "orders.lookup", `{}`),        // 400 schema
 		`{"tool_name":"orders.lookup"}`,                  // 400 envelope
@@ -348,7 +348,7 @@ func TestM1BoundariesStillApplyBeforeTheRegistry(t *testing.T) {
 	rec := post(h, evaluatePath, "text/plain", validEval)
 	expectError(t, rec, http.StatusUnsupportedMediaType, CodeUnsupportedMediaType, "")
 	rec = post(h, evaluatePath, "application/json; charset=utf-8", validEval)
-	expectError(t, rec, http.StatusNotImplemented, CodeNotImplemented, "")
+	expectError(t, rec, http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 	rec = post(h, evaluatePath, "application/json", strings.Repeat(" ", MaxRequestBodyBytes)+"x")
 	expectError(t, rec, http.StatusRequestEntityTooLarge, CodeRequestTooLarge, "")
 }
@@ -397,8 +397,8 @@ func TestConcurrentToolCalls(t *testing.T) {
 		status     int
 	}
 	jobs := []job{
-		{evaluatePath, call(evaluatePath, "orders.lookup", lookupArgs), http.StatusNotImplemented},
-		{executePath, call(executePath, "payments.refund", refundArgs), http.StatusNotImplemented},
+		{evaluatePath, call(evaluatePath, "orders.lookup", lookupArgs), http.StatusServiceUnavailable},
+		{executePath, call(executePath, "payments.refund", refundArgs), http.StatusServiceUnavailable},
 		{evaluatePath, call(evaluatePath, "orders.lookup", `{}`), http.StatusBadRequest},
 		{executePath, call(executePath, "payments.refund", `{"amount_cents":1}`), http.StatusBadRequest},
 		{evaluatePath, call(evaluatePath, "nope.nope", `{}`), http.StatusNotFound},

@@ -93,15 +93,15 @@ func TestAuthenticationAcceptsBearerCaseInsensitively(t *testing.T) {
 	tok := tokenFor(agentSupport)
 	for _, scheme := range []string{"Bearer", "bearer", "BEARER", "bEaReR"} {
 		header := http.Header{"Content-Type": {"application/json"}, "Authorization": {scheme + " " + tok}}
-		expectError(t, postRequest(h, evaluatePath, header, validEval), http.StatusNotImplemented, CodeNotImplemented, "")
+		expectError(t, postRequest(h, evaluatePath, header, validEval), http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 	}
 }
 
-func TestAnAuthenticatedRequestIsNotImplementedOnBothEndpoints(t *testing.T) {
+func TestAnAuthenticatedRequestIsGovernanceUnavailableOnBothEndpoints(t *testing.T) {
 	h := newToolHandler()
 	for _, path := range bothEndpoints {
 		rec := postRequest(h, path, asAgent(agentSupport), call(path, "orders.lookup", lookupArgs))
-		expectError(t, rec, http.StatusNotImplemented, CodeNotImplemented, "")
+		expectError(t, rec, http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 		if rec.Header().Get("WWW-Authenticate") != "" {
 			t.Errorf("%s: WWW-Authenticate must only be sent with a 401", path)
 		}
@@ -240,16 +240,16 @@ func TestPermissionMatrix(t *testing.T) {
 		code              string
 	}
 	rows := []row{
-		{agentReader, "orders.lookup", lookupArgs, 501, CodeNotImplemented},
+		{agentReader, "orders.lookup", lookupArgs, 503, CodeServiceUnavailable},
 		{agentReader, "payments.refund", refundArgs, 403, CodePermissionDenied},
 		{agentReader, "accounts.close", closeArgs, 403, CodePermissionDenied},
-		{agentSupport, "orders.lookup", lookupArgs, 501, CodeNotImplemented},
-		{agentSupport, "payments.refund", refundArgs, 501, CodeNotImplemented},
+		{agentSupport, "orders.lookup", lookupArgs, 503, CodeServiceUnavailable},
+		{agentSupport, "payments.refund", refundArgs, 503, CodeServiceUnavailable},
 		{agentSupport, "accounts.close", closeArgs, 403, CodePermissionDenied},
 		{agentNoGrant, "orders.lookup", lookupArgs, 403, CodePermissionDenied},
 		{agentNoGrant, "payments.refund", refundArgs, 403, CodePermissionDenied},
 		{agentNoGrant, "accounts.close", closeArgs, 403, CodePermissionDenied},
-		{agentTester, "accounts.close", closeArgs, 501, CodeNotImplemented},
+		{agentTester, "accounts.close", closeArgs, 503, CodeServiceUnavailable},
 	}
 	for _, r := range rows {
 		for _, path := range bothEndpoints {
@@ -420,7 +420,7 @@ func TestPrincipalFromContextWithoutMiddleware(t *testing.T) {
 // The handler does not trust that the middleware ran.
 func TestToolCallHandlerRefusesARequestThatWasNeverAuthenticated(t *testing.T) {
 	// Only the request-ID middleware wraps the handler: RequireAgent never runs.
-	h := RequestID(toolCallHandler(kindEvaluate, testRegistry(), testAuth().authorizer, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	h := RequestID(toolCallHandler(kindEvaluate, testRegistry(), testAuth().authorizer, nil, slog.New(slog.NewTextHandler(io.Discard, nil))))
 	for _, path := range bothEndpoints {
 		body := &tripwire{t: t}
 		req := httptest.NewRequest(http.MethodPost, path, body)
@@ -538,7 +538,7 @@ func TestNoCredentialIsEverLoggedOrReturned(t *testing.T) {
 	send(asAgent(agentReader), evaluatePath, `{"tool_name":"payments.refund","arguments":{"x":"`+bodyCanary+`"}}`)               // 403
 	send(asAgent(agentSupport), evaluatePath, envelope(""))                                                                      // 400 schema
 	send(asAgent(agentSupport), evaluatePath, `{"tool_name":"orders.lookup","arguments":{`)                                      // 400 syntax
-	send(asAgent(agentSupport), evaluatePath, call(evaluatePath, "orders.lookup", lookupArgs))                                   // 501
+	send(asAgent(agentSupport), evaluatePath, call(evaluatePath, "orders.lookup", lookupArgs))                                   // 503
 
 	everything := logs.String() + "\n" + strings.Join(bodies, "\n")
 	for _, secret := range []string{
@@ -559,7 +559,7 @@ func TestNoCredentialIsEverLoggedOrReturned(t *testing.T) {
 	if got := strings.Count(logged, `"msg":"request"`); got != 7 {
 		t.Errorf("expected 7 access-log lines, got %d", got)
 	}
-	for _, want := range []string{`"status":401`, `"status":403`, `"status":400`, `"status":501`} {
+	for _, want := range []string{`"status":401`, `"status":403`, `"status":400`, `"status":503`} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("log is missing %s", want)
 		}
@@ -614,7 +614,7 @@ func TestConcurrentRequestsKeepTheirOwnIdentity(t *testing.T) {
 				case 0:
 					agent, want = agentReader, http.StatusForbidden
 				case 1:
-					agent, want = agentSupport, http.StatusNotImplemented
+					agent, want = agentSupport, http.StatusServiceUnavailable
 				case 2:
 					agent, want = agentNoGrant, http.StatusForbidden
 				default:

@@ -11,10 +11,16 @@ import (
 // is required since M3. lookupFrom adds it unless the test sets it itself, so
 // the M0-M2 tests keep exercising only what they were written to exercise.
 // Tests of the requirement itself use lookupExactly.
-const testAgentConfigPath = "agents.json"
+const (
+	testAgentConfigPath  = "agents.json"
+	testPolicyConfigPath = "policy.json"
+)
 
 func lookupFrom(env map[string]string) LookupFunc {
-	withAgents := map[string]string{EnvAgentConfigPath: testAgentConfigPath}
+	withAgents := map[string]string{
+		EnvAgentConfigPath:  testAgentConfigPath,
+		EnvPolicyConfigPath: testPolicyConfigPath,
+	}
 	for k, v := range env {
 		withAgents[k] = v
 	}
@@ -44,6 +50,7 @@ func TestLoadDefaults(t *testing.T) {
 		ShutdownTimeout:   10 * time.Second,
 		ToolRegistryPath:  "examples/config/tools.json",
 		AgentConfigPath:   testAgentConfigPath,
+		PolicyConfigPath:  testPolicyConfigPath,
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)
@@ -58,7 +65,8 @@ func TestLoadEmptyValuesKeepDefaults(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 	want := Defaults()
-	want.AgentConfigPath = testAgentConfigPath // required, so never part of Defaults
+	want.AgentConfigPath = testAgentConfigPath   // required, so never part of Defaults
+	want.PolicyConfigPath = testPolicyConfigPath // required, so never part of Defaults
 	if got != want {
 		t.Fatalf("Load() = %+v, want defaults %+v", got, want)
 	}
@@ -75,6 +83,7 @@ func TestLoadOverrides(t *testing.T) {
 		EnvShutdownTimeout:   "500ms",
 		EnvToolRegistryPath:  "/etc/sentinelapi/tools.json",
 		EnvAgentConfigPath:   "/etc/sentinelapi/agents.json",
+		EnvPolicyConfigPath:  "/etc/sentinelapi/policy.json",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -89,6 +98,7 @@ func TestLoadOverrides(t *testing.T) {
 		ShutdownTimeout:   500 * time.Millisecond,
 		ToolRegistryPath:  "/etc/sentinelapi/tools.json",
 		AgentConfigPath:   "/etc/sentinelapi/agents.json",
+		PolicyConfigPath:  "/etc/sentinelapi/policy.json",
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)

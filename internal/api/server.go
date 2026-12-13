@@ -3,13 +3,20 @@
 package api
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 
 	"github.com/MuhammadBilal561/sentinelapi/internal/authn"
 	"github.com/MuhammadBilal561/sentinelapi/internal/authz"
+	"github.com/MuhammadBilal561/sentinelapi/internal/governance"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
 )
+
+type Governor interface {
+	Evaluate(governance.EvaluateRequest) (governance.Evaluation, error)
+	Execute(context.Context, governance.ExecuteRequest) (governance.ExecuteResult, error)
+}
 
 // Options configures NewHandler.
 type Options struct {
@@ -28,6 +35,9 @@ type Options struct {
 	// Authorizer holds each agent's allowed tools. If nil, no agent may use any
 	// tool and every authenticated tool call is answered with 403.
 	Authorizer *authz.Authorizer
+	// Governor performs policy, approval, audit and execution. If nil, a
+	// validated tool call is answered with 503.
+	Governor Governor
 }
 
 // NewHandler returns the service's root handler with routing and middleware.
@@ -61,10 +71,10 @@ func NewHandler(opts Options) http.Handler {
 
 	requireAgent := RequireAgent(opts.Authenticator)
 	mux.Handle("POST /v1/tool-calls/evaluate",
-		requireAgent(toolCallHandler(kindEvaluate, opts.Registry, opts.Authorizer, logger)))
+		requireAgent(toolCallHandler(kindEvaluate, opts.Registry, opts.Authorizer, opts.Governor, logger)))
 	mux.HandleFunc("/v1/tool-calls/evaluate", methodNotAllowed("POST"))
 	mux.Handle("POST /v1/tool-calls/execute",
-		requireAgent(toolCallHandler(kindExecute, opts.Registry, opts.Authorizer, logger)))
+		requireAgent(toolCallHandler(kindExecute, opts.Registry, opts.Authorizer, opts.Governor, logger)))
 	mux.HandleFunc("/v1/tool-calls/execute", methodNotAllowed("POST"))
 
 	mux.HandleFunc("/", notFound)

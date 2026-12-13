@@ -62,7 +62,7 @@ func TestRunFailsWhenAddressInUse(t *testing.T) {
 	var stdout, stderr syncBuffer
 	code := run(context.Background(), envLookup(map[string]string{
 		"HTTP_ADDR": first, "TOOL_REGISTRY_PATH": exampleRegistryPath(),
-		"AGENT_CONFIG_PATH": validAgentsPath(t),
+		"AGENT_CONFIG_PATH": validAgentsPath(t), "POLICY_CONFIG_PATH": validPolicyPath(t),
 	}), &stdout, &stderr)
 	if code != exitRuntime {
 		t.Fatalf("exit code = %d, want %d; logs: %s", code, exitRuntime, stdout.String())
@@ -178,6 +178,7 @@ func startServer(t *testing.T, addr string, shutdownTimeout time.Duration) (stri
 	out, errOut := &syncBuffer{}, &syncBuffer{}
 	done := make(chan int, 1)
 	agentsPath := validAgentsPath(t)
+	policyPath := validPolicyPath(t)
 	go func() {
 		// The registry path is always set explicitly (and absolute), so the test
 		// does not depend on the working directory.
@@ -185,6 +186,7 @@ func startServer(t *testing.T, addr string, shutdownTimeout time.Duration) (stri
 			"HTTP_ADDR": addr, "SHUTDOWN_TIMEOUT": shutdownTimeout.String(),
 			"TOOL_REGISTRY_PATH": exampleRegistryPath(),
 			"AGENT_CONFIG_PATH":  agentsPath,
+			"POLICY_CONFIG_PATH": policyPath,
 		}), out, errOut)
 	}()
 

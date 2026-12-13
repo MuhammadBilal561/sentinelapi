@@ -2,7 +2,7 @@ package audit
 
 import "fmt"
 
-// EventType is one of the fixed approval lifecycle events this ledger records.
+// EventType is one of the fixed events this ledger records.
 type EventType string
 
 const (
@@ -17,6 +17,21 @@ const (
 	EventApprovalExpired EventType = "approval.expired"
 	// EventApprovalConsumed records the single successful use of an approval.
 	EventApprovalConsumed EventType = "approval.consumed"
+	// EventPolicyAllowed records a policy decision that permits the call to
+	// continue to later controls.
+	EventPolicyAllowed EventType = "policy.allowed"
+	// EventPolicyApprovalRequired records a policy decision that requires human
+	// approval before execution.
+	EventPolicyApprovalRequired EventType = "policy.approval_required"
+	// EventPolicyDenied records a policy decision that stops processing.
+	EventPolicyDenied EventType = "policy.denied"
+	// EventExecutionStarted records that a governed tool execution is about to
+	// start.
+	EventExecutionStarted EventType = "execution.started"
+	// EventExecutionSucceeded records a completed tool execution.
+	EventExecutionSucceeded EventType = "execution.succeeded"
+	// EventExecutionFailed records a tool execution that returned an error.
+	EventExecutionFailed EventType = "execution.failed"
 )
 
 // String returns the stable event name.
@@ -25,8 +40,73 @@ func (t EventType) String() string { return string(t) }
 func (t EventType) valid() bool {
 	switch t {
 	case EventApprovalRequested, EventApprovalApproved, EventApprovalRejected,
+		EventApprovalExpired, EventApprovalConsumed,
+		EventPolicyAllowed, EventPolicyApprovalRequired, EventPolicyDenied,
+		EventExecutionStarted, EventExecutionSucceeded, EventExecutionFailed:
+		return true
+	}
+	return false
+}
+
+func (t EventType) approvalEvent() bool {
+	switch t {
+	case EventApprovalRequested, EventApprovalApproved, EventApprovalRejected,
 		EventApprovalExpired, EventApprovalConsumed:
 		return true
+	}
+	return false
+}
+
+// ReasonCode is a fixed, non-sensitive reason recorded with policy and
+// execution events. It mirrors the policy package's stable reason codes without
+// importing it.
+type ReasonCode string
+
+const (
+	// Policy reasons.
+	ReasonAllowed            ReasonCode = "ALLOWED"
+	ReasonApprovalRequired   ReasonCode = "APPROVAL_REQUIRED"
+	ReasonEngineUnavailable  ReasonCode = "ENGINE_UNAVAILABLE"
+	ReasonInvalidPrincipal   ReasonCode = "INVALID_PRINCIPAL"
+	ReasonAgentNotConfigured ReasonCode = "AGENT_NOT_CONFIGURED"
+	ReasonToolNotMapped      ReasonCode = "TOOL_NOT_MAPPED"
+	ReasonInvalidArguments   ReasonCode = "INVALID_ARGUMENTS"
+	ReasonTenantMissing      ReasonCode = "TENANT_MISSING"
+	ReasonTenantNotString    ReasonCode = "TENANT_NOT_STRING"
+	ReasonTenantNotAllowed   ReasonCode = "TENANT_NOT_ALLOWED"
+	ReasonUnsupportedRisk    ReasonCode = "UNSUPPORTED_RISK"
+
+	// Execution reasons.
+	ReasonExecutionStarted   ReasonCode = "EXECUTION_STARTED"
+	ReasonExecutionSucceeded ReasonCode = "EXECUTION_SUCCEEDED"
+	ReasonExecutionFailed    ReasonCode = "EXECUTION_FAILED"
+)
+
+// String returns the stable reason-code name.
+func (r ReasonCode) String() string { return string(r) }
+
+// validFor reports whether r is the reason an actual writer uses for event
+// type t. It intentionally rejects known reason codes attached to the wrong
+// event.
+func (r ReasonCode) validFor(t EventType) bool {
+	switch t {
+	case EventPolicyAllowed:
+		return r == ReasonAllowed
+	case EventPolicyApprovalRequired:
+		return r == ReasonApprovalRequired
+	case EventPolicyDenied:
+		switch r {
+		case ReasonEngineUnavailable, ReasonInvalidPrincipal, ReasonAgentNotConfigured,
+			ReasonToolNotMapped, ReasonInvalidArguments, ReasonTenantMissing,
+			ReasonTenantNotString, ReasonTenantNotAllowed, ReasonUnsupportedRisk:
+			return true
+		}
+	case EventExecutionStarted:
+		return r == ReasonExecutionStarted
+	case EventExecutionSucceeded:
+		return r == ReasonExecutionSucceeded
+	case EventExecutionFailed:
+		return r == ReasonExecutionFailed
 	}
 	return false
 }
@@ -41,15 +121,19 @@ type Event struct {
 	ToolName          string
 	ActionFingerprint string
 	ReviewerID        string
+	ReasonCode        ReasonCode
 }
 
-// Validate checks that ev has the required metadata for its type. ReviewerID
-// must be present only for approved and rejected events.
+// Validate checks that ev has the required metadata for its type. Approval
+// events require an approval ID and no reason code. Policy and execution
+// events require a fixed reason code; an approval ID is optional because a
+// policy decision can precede approval creation and a read execution has no
+// approval. ReviewerID must be present only for approved and rejected events.
 func (e Event) Validate() error {
 	if !e.Type.valid() {
 		return fmt.Errorf("%w: event type", ErrInvalidEvent)
 	}
-	if !ValidApprovalID(e.ApprovalID) {
+	if e.ApprovalID != "" && !ValidApprovalID(e.ApprovalID) {
 		return fmt.Errorf("%w: approval ID", ErrInvalidEvent)
 	}
 	if !validAgentID(e.AgentID) {
@@ -60,6 +144,16 @@ func (e Event) Validate() error {
 	}
 	if !ValidActionFingerprint(e.ActionFingerprint) {
 		return fmt.Errorf("%w: action fingerprint", ErrInvalidEvent)
+	}
+	if e.Type.approvalEvent() {
+		if !ValidApprovalID(e.ApprovalID) {
+			return fmt.Errorf("%w: approval ID", ErrInvalidEvent)
+		}
+		if e.ReasonCode != "" {
+			return fmt.Errorf("%w: unexpected reason code", ErrInvalidEvent)
+		}
+	} else if !e.ReasonCode.validFor(e.Type) {
+		return fmt.Errorf("%w: reason code", ErrInvalidEvent)
 	}
 	switch e.Type {
 	case EventApprovalApproved, EventApprovalRejected:
