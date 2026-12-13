@@ -27,6 +27,7 @@ const (
 	EnvShutdownTimeout   = "SHUTDOWN_TIMEOUT"
 	EnvToolRegistryPath  = "TOOL_REGISTRY_PATH"
 	EnvAgentConfigPath   = "AGENT_CONFIG_PATH"
+	EnvPolicyConfigPath  = "POLICY_CONFIG_PATH"
 )
 
 // DefaultToolRegistryPath is where the tool registry is read from when
@@ -56,6 +57,10 @@ type Config struct {
 	// hashes and tool permissions) loaded at startup. It has no default and
 	// must be set: the service will not start with an implicit set of agents.
 	AgentConfigPath string
+
+	// PolicyConfigPath is the tenant policy configuration file loaded at
+	// startup. It has no default and must be set.
+	PolicyConfigPath string
 }
 
 // LookupFunc looks up an environment variable, like os.LookupEnv.
@@ -116,6 +121,14 @@ func Load(lookup LookupFunc) (Config, error) {
 		errs = append(errs, fmt.Errorf("invalid %s %q: %w", EnvAgentConfigPath, truncate(v, 200), err))
 	} else {
 		cfg.AgentConfigPath = v
+	}
+
+	if v, ok := value(lookup, EnvPolicyConfigPath); !ok {
+		errs = append(errs, fmt.Errorf("%s is required: set it to the path of the policy configuration file (see README)", EnvPolicyConfigPath))
+	} else if err := validatePath(v); err != nil {
+		errs = append(errs, fmt.Errorf("invalid %s %q: %w", EnvPolicyConfigPath, truncate(v, 200), err))
+	} else {
+		cfg.PolicyConfigPath = v
 	}
 
 	durations := []struct {

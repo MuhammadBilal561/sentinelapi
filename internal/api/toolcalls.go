@@ -10,6 +10,7 @@ import (
 
 	"github.com/MuhammadBilal561/sentinelapi/internal/authz"
 	"github.com/MuhammadBilal561/sentinelapi/internal/canonical"
+	"github.com/MuhammadBilal561/sentinelapi/internal/governance"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
 )
 
@@ -19,27 +20,26 @@ const MaxRequestBodyBytes = canonical.DefaultMaxInputBytes
 
 // toolCallHandler returns the handler for one tool-call endpoint.
 //
-// Scope (M3): it establishes the input boundary, checks who is calling and
-// whether that agent may use the tool, and checks the request against the tool
-// registry, and nothing else. In order, it requires an authenticated agent
-// (set by RequireAgent, which has already run), checks the media type, bounds
-// and reads the body, parses it strictly, validates the request envelope,
-// authorizes the agent for the named tool, looks the tool up, validates the
-// arguments against the tool's JSON Schema, and then answers 501
-// NOT_IMPLEMENTED. It never makes an approval or blocking decision and never
-// executes anything, and it does not reach any package that could.
+// It establishes the HTTP input boundary and then delegates the governed part
+// to the Governor. In order, it requires an authenticated agent (set by
+// RequireAgent, which has already run), checks the media type, bounds and reads
+// the body, parses it strictly, validates the request envelope, authorizes the
+// agent for the named tool, looks the tool up, and validates the arguments
+// against the tool's JSON Schema. The Governor then applies policy and, for
+// execute, approval, audit and executor dispatch.
 //
 // Authorization comes before the registry lookup and before argument
 // validation on purpose. An agent that may not use a tool is told 403 whether
 // or not the tool exists, so it cannot learn which tools are registered, and
 // it never sees a schema error for a tool it may not call.
 //
-// Authorization here is per tool name only. It knows nothing about tenants or
-// individual resources.
+// Authorization here is per tool name only. Tenant and resource checks belong
+// to the Governor, not this handler.
 //
-// A nil registry behaves like an empty one and a nil authorizer denies every
-// agent: the handler fails closed rather than skipping a check.
-func toolCallHandler(kind callKind, reg *registry.Registry, authorizer *authz.Authorizer, logger *slog.Logger) http.HandlerFunc {
+// A nil registry behaves like an empty one, a nil authorizer denies every
+// agent, and a nil Governor answers 503: the handler fails closed rather than
+// skipping a check.
+func toolCallHandler(kind callKind, reg *registry.Registry, authorizer *authz.Authorizer, governor Governor, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// 0. An authenticated agent. RequireAgent normally guarantees this; the
 		// check makes a route that was wired up without it fail closed.
@@ -100,7 +100,8 @@ func toolCallHandler(kind callKind, reg *registry.Registry, authorizer *authz.Au
 		// 7. The tool must be registered. Startup checks every grant against
 		// the registry, so an authorized tool is always registered; this stays
 		// as defense in depth.
-		if !reg.Has(env.ToolName) {
+		tool, ok := reg.Tool(env.ToolName)
+		if !ok {
 			writeCodeField(w, r, CodeToolUnknown, fieldToolName)
 			return
 		}
@@ -122,10 +123,38 @@ func toolCallHandler(kind callKind, reg *registry.Registry, authorizer *authz.Au
 			return
 		}
 
-		// 9. Authenticated, permitted for this tool, structurally valid and
-		// schema valid. Approval and policy decisions are not implemented, so
-		// nothing is approved, blocked or executed.
-		writeCode(w, r, CodeNotImplemented)
+		// 9. Governed processing. The governor receives only the authenticated
+		// principal, the registered tool name and schema-validated arguments.
+		if governor == nil {
+			writeCode(w, r, CodeServiceUnavailable)
+			return
+		}
+		if kind == kindEvaluate {
+			evaluation, err := governor.Evaluate(governance.EvaluateRequest{
+				Principal: principal,
+				ToolName:  tool.Name,
+				Arguments: env.Arguments,
+			})
+			if err != nil {
+				writeGovernanceError(w, r, logger, err)
+				return
+			}
+			writeEvaluation(w, r, evaluation)
+			return
+		}
+		result, err := governor.Execute(r.Context(), governance.ExecuteRequest{
+			Principal:      principal,
+			ToolName:       tool.Name,
+			Arguments:      env.Arguments,
+			RequestID:      RequestIDFromContext(r.Context()),
+			IdempotencyKey: env.IdempotencyKey,
+			ApprovalID:     env.ApprovalID,
+		})
+		if err != nil {
+			writeGovernanceError(w, r, logger, err)
+			return
+		}
+		writeExecution(w, r, result)
 	}
 }
 

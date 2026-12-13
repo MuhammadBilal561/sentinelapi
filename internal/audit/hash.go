@@ -19,7 +19,12 @@ const GenesisHash = HashPrefix +
 
 // hashDomain separates audit record hashes from every other SHA-256 use in the
 // service. The trailing NUL makes the domain prefix unambiguous.
-const hashDomain = "sentinelapi.audit.record.v1\x00"
+//
+// Version 2 is the M4.4 format, whose payload includes reason_code. Version 1
+// was the M4.3 format without that field. The versions are deliberately not
+// interchangeable: a record or checkpoint hashed with v1 does not verify under
+// this implementation.
+const hashDomain = "sentinelapi.audit.record.v2\x00"
 
 func hashRecord(rec Record) (string, error) {
 	payload := map[string]any{
@@ -31,6 +36,7 @@ func hashRecord(rec Record) (string, error) {
 		"tool_name":          rec.Event.ToolName,
 		"action_fingerprint": rec.Event.ActionFingerprint,
 		"reviewer_id":        rec.Event.ReviewerID,
+		"reason_code":        string(rec.Event.ReasonCode),
 		"previous_hash":      rec.PreviousHash,
 	}
 	encoded, err := canonical.Encode(payload)

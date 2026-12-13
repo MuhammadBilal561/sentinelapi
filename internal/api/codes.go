@@ -22,6 +22,20 @@ const (
 	CodeMethodNotAllowed     = "METHOD_NOT_ALLOWED"
 	CodeNotFound             = "NOT_FOUND"
 	CodeNotImplemented       = "NOT_IMPLEMENTED"
+	CodePolicyDenied         = "POLICY_DENIED"
+	CodeApprovalNotFound     = "APPROVAL_NOT_FOUND"
+	CodeApprovalNotReady     = "APPROVAL_NOT_READY"
+	CodeApprovalRejected     = "APPROVAL_REJECTED"
+	CodeApprovalExpired      = "APPROVAL_EXPIRED"
+	CodeApprovalConsumed     = "APPROVAL_CONSUMED"
+	CodeApprovalMismatch     = "APPROVAL_MISMATCH"
+	CodeApprovalNotRequired  = "APPROVAL_NOT_REQUIRED"
+	CodeApprovalCapacity     = "APPROVAL_CAPACITY_REACHED"
+	CodeAuditUnavailable     = "AUDIT_UNAVAILABLE"
+	CodeExecutorUnavailable  = "EXECUTOR_UNAVAILABLE"
+	CodeExecutionFailed      = "EXECUTION_FAILED"
+	CodeOutcomeUnknown       = "EXECUTION_OUTCOME_UNKNOWN"
+	CodeServiceUnavailable   = "SERVICE_UNAVAILABLE"
 )
 
 // errorSpec binds a code to its HTTP status and its fixed, client-safe
@@ -53,6 +67,14 @@ type errorSpec struct {
 //     consistent configuration; the check stays as defense in depth.
 //   - 400 ARGS_SCHEMA_INVALID: the tool is registered but its arguments do not
 //     satisfy the tool's JSON Schema.
+//   - 403 POLICY_DENIED: tenant policy denied the call.
+//   - 404, 403 or 409 APPROVAL_*: the supplied approval is missing, does not
+//     match, is not ready, expired, consumed or not required.
+//   - 500 EXECUTION_FAILED or EXECUTION_OUTCOME_UNKNOWN: execution failed, or
+//     its result could not be audited.
+//   - 503 SERVICE_UNAVAILABLE, AUDIT_UNAVAILABLE, EXECUTOR_UNAVAILABLE or
+//     APPROVAL_CAPACITY_REACHED: a required governance dependency or capacity
+//     is unavailable.
 var errorSpecs = []errorSpec{
 	{CodeInternalError, http.StatusInternalServerError, "An internal error occurred."},
 	{CodeInvalidJSON, http.StatusBadRequest, "The request body is not valid JSON."},
@@ -69,7 +91,21 @@ var errorSpecs = []errorSpec{
 	{CodeArgsSchemaInvalid, http.StatusBadRequest, "The tool arguments do not satisfy the tool's schema."},
 	{CodeMethodNotAllowed, http.StatusMethodNotAllowed, "The method is not allowed for this endpoint."},
 	{CodeNotFound, http.StatusNotFound, "The requested resource was not found."},
-	{CodeNotImplemented, http.StatusNotImplemented, "Tool-call decisions are not implemented yet; this endpoint only validates the request."},
+	{CodeNotImplemented, http.StatusNotImplemented, "This operation is not implemented."},
+	{CodePolicyDenied, http.StatusForbidden, "Policy denied this tool call."},
+	{CodeApprovalNotFound, http.StatusNotFound, "The approval was not found."},
+	{CodeApprovalNotReady, http.StatusConflict, "The approval is not ready for execution."},
+	{CodeApprovalRejected, http.StatusForbidden, "The approval was rejected."},
+	{CodeApprovalExpired, http.StatusConflict, "The approval has expired."},
+	{CodeApprovalConsumed, http.StatusConflict, "The approval has already been consumed."},
+	{CodeApprovalMismatch, http.StatusForbidden, "The approval does not match this action."},
+	{CodeApprovalNotRequired, http.StatusConflict, "This tool call does not require an approval."},
+	{CodeApprovalCapacity, http.StatusServiceUnavailable, "The approval store is at capacity."},
+	{CodeAuditUnavailable, http.StatusServiceUnavailable, "The audit ledger is unavailable."},
+	{CodeExecutorUnavailable, http.StatusServiceUnavailable, "No executor is available for this tool."},
+	{CodeExecutionFailed, http.StatusInternalServerError, "The tool execution failed."},
+	{CodeOutcomeUnknown, http.StatusInternalServerError, "The tool execution outcome is unknown."},
+	{CodeServiceUnavailable, http.StatusServiceUnavailable, "Governed tool execution is unavailable."},
 }
 
 func errorSpecFor(code string) (errorSpec, bool) {

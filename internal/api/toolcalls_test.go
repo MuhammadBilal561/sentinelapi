@@ -90,7 +90,7 @@ func expectError(t *testing.T, rec *httptest.ResponseRecorder, status int, code,
 	}
 }
 
-func TestValidEnvelopesReturnNotImplemented(t *testing.T) {
+func TestValidEnvelopesReturnGovernanceUnavailable(t *testing.T) {
 	h := newToolHandler()
 	tests := []struct {
 		name, path, body string
@@ -112,7 +112,7 @@ func TestValidEnvelopesReturnNotImplemented(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := postJSON(h, tt.path, tt.body)
-			expectError(t, rec, http.StatusNotImplemented, CodeNotImplemented, "")
+			expectError(t, rec, http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 
 			// M1 must never produce a decision or an execution outcome: no such
 			// fields, and no decision or outcome values anywhere in the body.
@@ -151,7 +151,7 @@ func TestContentTypeHandling(t *testing.T) {
 	}
 	for _, ct := range accepted {
 		t.Run("accept "+ct, func(t *testing.T) {
-			expectError(t, post(h, evaluatePath, ct, validEval), http.StatusNotImplemented, CodeNotImplemented, "")
+			expectError(t, post(h, evaluatePath, ct, validEval), http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 		})
 	}
 
@@ -256,14 +256,14 @@ func TestBodySizeBoundaries(t *testing.T) {
 	}
 
 	t.Run("64 KiB minus one is accepted", func(t *testing.T) {
-		expectError(t, postJSON(h, evaluatePath, padded(limit-1)), http.StatusNotImplemented, CodeNotImplemented, "")
+		expectError(t, postJSON(h, evaluatePath, padded(limit-1)), http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 	})
 	t.Run("exactly 64 KiB is accepted", func(t *testing.T) {
 		body := padded(limit)
 		if len(body) != limit {
 			t.Fatalf("test body is %d bytes", len(body))
 		}
-		expectError(t, postJSON(h, evaluatePath, body), http.StatusNotImplemented, CodeNotImplemented, "")
+		expectError(t, postJSON(h, evaluatePath, body), http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 	})
 	t.Run("64 KiB plus one is rejected", func(t *testing.T) {
 		expectError(t, postJSON(h, evaluatePath, padded(limit+1)), http.StatusRequestEntityTooLarge, CodeRequestTooLarge, "")
@@ -308,7 +308,7 @@ func TestBodyLimitDoesNotDependOnContentLength(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		expectError(t, rec, http.StatusNotImplemented, CodeNotImplemented, "")
+		expectError(t, rec, http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 	})
 
 	t.Run("Content-Length that understates the body", func(t *testing.T) {
@@ -418,15 +418,15 @@ func TestMalformedAndUnsafeJSONMapsToStableCodes(t *testing.T) {
 	}
 
 	t.Run("nesting at the limit is accepted", func(t *testing.T) {
-		expectError(t, postJSON(h, evaluatePath, nested(7)), http.StatusNotImplemented, CodeNotImplemented, "")
+		expectError(t, postJSON(h, evaluatePath, nested(7)), http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 	})
 	t.Run("string at the limit is accepted", func(t *testing.T) {
 		body := `{"tool_name":"a","arguments":{"s":"` + strings.Repeat("a", 4096) + `"}}`
-		expectError(t, postJSON(h, evaluatePath, body), http.StatusNotImplemented, CodeNotImplemented, "")
+		expectError(t, postJSON(h, evaluatePath, body), http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 	})
 	t.Run("array at the limit is accepted", func(t *testing.T) {
 		body := `{"tool_name":"a","arguments":{"l":[` + strings.TrimSuffix(strings.Repeat("0,", 100), ",") + `]}}`
-		expectError(t, postJSON(h, evaluatePath, body), http.StatusNotImplemented, CodeNotImplemented, "")
+		expectError(t, postJSON(h, evaluatePath, body), http.StatusServiceUnavailable, CodeServiceUnavailable, "")
 	})
 }
 
@@ -735,10 +735,10 @@ func TestServerKeepsServingAfterRejectedRequests(t *testing.T) {
 		want     int
 	}{
 		{oversize, "application/json", http.StatusRequestEntityTooLarge},
-		{validEval, "application/json", http.StatusNotImplemented},
+		{validEval, "application/json", http.StatusServiceUnavailable},
 		{`{`, "application/json", http.StatusBadRequest},
 		{validEval, "text/plain", http.StatusUnsupportedMediaType},
-		{validEval, "application/json", http.StatusNotImplemented},
+		{validEval, "application/json", http.StatusServiceUnavailable},
 	} {
 		send := send
 		if tc.want == http.StatusRequestEntityTooLarge {

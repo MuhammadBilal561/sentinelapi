@@ -18,8 +18,9 @@
 // they are not trusted identities. In particular, values such as tenant_id or
 // account_id inside Arguments do not establish authorization identity.
 // Executors must treat Arguments and every nested map, slice and scalar as
-// read-only. A future dispatch boundary must deep-copy the JSON argument tree
-// before calling an executor.
+// read-only. The governance dispatch boundary snapshots the caller's argument
+// tree before policy, approval and execution, so an executor never receives
+// the caller-owned map.
 //
 // # Selection is server-side
 //
@@ -31,11 +32,11 @@
 //
 // # Mocks only
 //
-// M4.1 provides only harmless mocks. They return deterministic, synthetic
-// results and perform no network, filesystem, process or database operation.
-// The executor foundation is not connected to the HTTP API yet: both tool-call
-// endpoints still answer 501 NOT_IMPLEMENTED. Real integrations arrive in a
-// later milestone.
+// The shipped executor registry contains only harmless mocks. They return
+// deterministic, synthetic results and perform no network, filesystem, process
+// or database operation. The HTTP execute endpoint dispatches through this
+// registry, so dispatch is real while every shipped implementation remains a
+// mock. Real integrations arrive in a later milestone.
 package executor
 
 import "context"
@@ -69,9 +70,8 @@ type Input struct {
 	// Schema. They use the strict parser's types, including json.Number for
 	// numbers, but they are not trusted identity: tenant_id, account_id and
 	// similar values do not establish authorization identity. Executors must
-	// treat this map and every nested map, slice and scalar as read-only. A
-	// future dispatch boundary must deep-copy the JSON argument tree before
-	// calling an executor.
+	// treat this map and every nested map, slice and scalar as read-only. It is
+	// the governance-owned snapshot, not the caller's original map.
 	Arguments map[string]any
 	// IdempotencyKey is the validated caller-supplied key from an execute
 	// request. It is empty when no key applies and never establishes identity.

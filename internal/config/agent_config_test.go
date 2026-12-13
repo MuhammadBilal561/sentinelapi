@@ -41,12 +41,12 @@ func TestAgentConfigPathValue(t *testing.T) {
 		"agents.json", "/etc/sentinelapi/agents.json", `C:\sentinel\agents.json`, "path with spaces/agents.json",
 		strings.Repeat("a", 4096),
 	} {
-		cfg, err := Load(lookupExactly(map[string]string{EnvAgentConfigPath: p}))
+		cfg, err := Load(lookupExactly(map[string]string{EnvAgentConfigPath: p, EnvPolicyConfigPath: testPolicyConfigPath}))
 		if err != nil || cfg.AgentConfigPath != p {
 			t.Errorf("path %.30q: %q, %v", p, cfg.AgentConfigPath, err)
 		}
 	}
-	cfg, err := Load(lookupExactly(map[string]string{EnvAgentConfigPath: "  agents.json  "}))
+	cfg, err := Load(lookupExactly(map[string]string{EnvAgentConfigPath: "  agents.json  ", EnvPolicyConfigPath: testPolicyConfigPath}))
 	if err != nil || cfg.AgentConfigPath != "agents.json" {
 		t.Errorf("surrounding space should be trimmed: %q, %v", cfg.AgentConfigPath, err)
 	}

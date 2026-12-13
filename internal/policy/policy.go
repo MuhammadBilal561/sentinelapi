@@ -19,8 +19,8 @@
 // ALLOW means the tenant check passed for a read tool and the call may continue
 // to later controls. It is not approval to execute and cannot bypass approvals
 // or any later check. REQUIRE_APPROVAL means the tenant check passed for a
-// write tool; human approval is a future milestone. DENY means no further
-// processing may occur.
+// write tool and an approval is required before execution. DENY means no
+// further processing may occur.
 //
 // # Scope
 //

@@ -1,12 +1,11 @@
 // Command sentinelapi runs the SentinelAPI HTTP service.
 //
-// Milestone M3: the service serves health endpoints and two tool-call
-// endpoints. A caller must present an agent credential; the service checks that
-// the agent may use the named tool, then validates the arguments against the
-// tool's JSON Schema. Both the tool registry and the agent configuration are
-// loaded and checked before the service listens. There is still no policy,
-// approval, audit log or tool execution, no tenant or resource-level
-// authorization, and no TLS: run it on loopback only.
+// The service loads the tool registry, agent configuration, tenant policy,
+// mock executors, audit ledger and approval manager before it listens. A
+// caller must present an agent credential; the service checks tool permission,
+// validates arguments, applies tenant policy and executes allowed reads or
+// approved writes. There is no TLS and no durable storage: run it on loopback
+// only and treat all execution as simulated.
 package main
 
 import (
@@ -23,8 +22,18 @@ import (
 
 	"github.com/MuhammadBilal561/sentinelapi/internal/agents"
 	"github.com/MuhammadBilal561/sentinelapi/internal/api"
+	"github.com/MuhammadBilal561/sentinelapi/internal/approval"
+	"github.com/MuhammadBilal561/sentinelapi/internal/audit"
 	"github.com/MuhammadBilal561/sentinelapi/internal/config"
+	"github.com/MuhammadBilal561/sentinelapi/internal/executor"
+	"github.com/MuhammadBilal561/sentinelapi/internal/governance"
+	"github.com/MuhammadBilal561/sentinelapi/internal/policy"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
+)
+
+const (
+	auditCapacity    = 100_000
+	approvalCapacity = 10_000
 )
 
 const (
@@ -74,6 +83,42 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 	logger.Info("agent configuration loaded", "path", cfg.AgentConfigPath,
 		"agents", dir.Agents(), "keys", dir.Keys())
 
+	pol, err := policy.Load(cfg.PolicyConfigPath, reg.Has)
+	if err != nil {
+		logger.Error("cannot load policy configuration", "path", cfg.PolicyConfigPath, "error", err.Error())
+		return exitConfig
+	}
+	logger.Info("policy configuration loaded", "path", cfg.PolicyConfigPath,
+		"policy_version", pol.Version(), "agents", pol.Agents(), "tool_mappings", pol.ToolMappings())
+
+	executors, err := executor.NewMockRegistry()
+	if err != nil {
+		logger.Error("cannot configure tool executors", "error", err.Error())
+		return exitConfig
+	}
+
+	ledger, err := audit.New(audit.Config{Capacity: auditCapacity})
+	if err != nil {
+		logger.Error("cannot configure audit ledger", "error", err.Error())
+		return exitConfig
+	}
+	approvals, err := approval.New(approval.Config{Capacity: approvalCapacity, Audit: ledger})
+	if err != nil {
+		logger.Error("cannot configure approval manager", "error", err.Error())
+		return exitConfig
+	}
+	governor, err := governance.New(governance.Config{
+		Registry:  reg,
+		Policy:    pol,
+		Approvals: approvals,
+		Executors: executors,
+		Audit:     ledger,
+	})
+	if err != nil {
+		logger.Error("cannot configure governance", "error", err.Error())
+		return exitConfig
+	}
+
 	health := api.NewHealth(logger)
 	srv := &http.Server{
 		Handler: api.NewHandler(api.Options{
@@ -82,6 +127,7 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 			Registry:      reg,
 			Authenticator: dir.Authenticator(),
 			Authorizer:    dir.Authorizer(),
+			Governor:      governor,
 		}),
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		ReadTimeout:       cfg.ReadTimeout,

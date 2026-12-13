@@ -38,7 +38,11 @@ func failStartup(t *testing.T, env map[string]string) (stdout, stderr string) {
 }
 
 func baseEnv(t *testing.T) map[string]string {
-	return map[string]string{"TOOL_REGISTRY_PATH": exampleRegistryPath(), "AGENT_CONFIG_PATH": validAgentsPath(t)}
+	return map[string]string{
+		"TOOL_REGISTRY_PATH": exampleRegistryPath(),
+		"AGENT_CONFIG_PATH":  validAgentsPath(t),
+		"POLICY_CONFIG_PATH": validPolicyPath(t),
+	}
 }
 
 func TestStartupRequiresAgentConfigPath(t *testing.T) {
@@ -56,6 +60,68 @@ func TestStartupRequiresAgentConfigPath(t *testing.T) {
 			}
 			if stdout != "" {
 				t.Errorf("nothing should be logged before the configuration is valid: %q", stdout)
+			}
+		})
+	}
+}
+
+func TestStartupRequiresPolicyConfigPath(t *testing.T) {
+	for name, set := range map[string]func(map[string]string){
+		"unset":      func(e map[string]string) { delete(e, "POLICY_CONFIG_PATH") },
+		"empty":      func(e map[string]string) { e["POLICY_CONFIG_PATH"] = "" },
+		"whitespace": func(e map[string]string) { e["POLICY_CONFIG_PATH"] = "  " },
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := baseEnv(t)
+			set(env)
+			stdout, stderr := failStartup(t, env)
+			if !strings.Contains(stderr, "POLICY_CONFIG_PATH") || !strings.Contains(stderr, "required") {
+				t.Errorf("stderr should say POLICY_CONFIG_PATH is required: %q", stderr)
+			}
+			if stdout != "" {
+				t.Errorf("nothing should be logged before the configuration is valid: %q", stdout)
+			}
+		})
+	}
+}
+
+func TestStartupDoesNotFallBackToAnExamplePolicyFile(t *testing.T) {
+	t.Chdir(repoRoot())
+	env := baseEnv(t)
+	delete(env, "POLICY_CONFIG_PATH")
+	failStartup(t, env)
+}
+
+func TestStartupFailsClosedWithAnUnusablePolicyFile(t *testing.T) {
+	good := string(testPolicyJSON())
+	cases := map[string]string{
+		"missing file":      "",
+		"directory":         "DIR",
+		"empty file":        writePolicy(t, nil),
+		"malformed JSON":    writePolicy(t, []byte(`{"policy_version":1,`)),
+		"duplicate key":     writePolicy(t, []byte(strings.Replace(good, `"policy_version":1`, `"policy_version":1,"policy_version":1`, 1))),
+		"unknown field":     writePolicy(t, []byte(strings.Replace(good, `"policy_version":1`, `"policy_version":1,"roles":[]`, 1))),
+		"unregistered tool": writePolicy(t, []byte(strings.Replace(good, `"orders.lookup"`, `"orders.refund"`, 1))),
+		"no agents":         writePolicy(t, []byte(`{"policy_version":1,"tool_tenant_fields":[{"tool_name":"orders.lookup","field":"tenant_id"}],"agents":[]}`)),
+		"bad tenant":        writePolicy(t, []byte(strings.Replace(good, `"t_acme"`, `"acme"`, 1))),
+		"duplicate agent":   writePolicy(t, []byte(strings.Replace(good, `"support_bot"`, `"reader_bot"`, 1))),
+	}
+	cases["directory"] = t.TempDir()
+	cases["missing file"] = cases["directory"] + "/absent.json"
+	for name, path := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := baseEnv(t)
+			env["POLICY_CONFIG_PATH"] = path
+			stdout, stderr := failStartup(t, env)
+			msgs := logMessages(t, stdout)
+			if indexOf(msgs, "cannot load policy configuration") < 0 {
+				t.Errorf("missing the startup error in logs: %v", msgs)
+			}
+			if indexOf(msgs, "policy configuration loaded") >= 0 {
+				t.Error("claimed the policy configuration was loaded")
+			}
+			if stderr != "" {
+				t.Errorf("unexpected stderr: %q", stderr)
 			}
 		})
 	}
@@ -144,9 +210,10 @@ func TestStartupLoadsRegistryBeforeAgentsBeforeListening(t *testing.T) {
 	_, cancel, done, out := startServer(t, "127.0.0.1:0", 3*time.Second)
 	defer func() { cancel(); <-done }()
 	msgs := logMessages(t, out.String())
-	reg, ag, ls := indexOf(msgs, "tool registry loaded"), indexOf(msgs, "agent configuration loaded"), indexOf(msgs, "server listening")
-	if reg < 0 || ag < 0 || ls < 0 || !(reg < ag && ag < ls) {
-		t.Fatalf("expected registry, then agents, then listening: %v", msgs)
+	reg, ag := indexOf(msgs, "tool registry loaded"), indexOf(msgs, "agent configuration loaded")
+	pol, ls := indexOf(msgs, "policy configuration loaded"), indexOf(msgs, "server listening")
+	if reg < 0 || ag < 0 || pol < 0 || ls < 0 || !(reg < ag && ag < pol && pol < ls) {
+		t.Fatalf("expected registry, agents, policy, then listening: %v", msgs)
 	}
 	if strings.Contains(out.String(), testToken(testSupportAgent)) || strings.Contains(out.String(), testKey(2).ID) {
 		t.Error("startup logs contain credential material")
@@ -203,21 +270,27 @@ func TestRunningServiceAuthenticatesAndAuthorizes(t *testing.T) {
 	for _, tc := range []struct {
 		name, token, body string
 		status            int
-		code              string
+		code, decision    string
 	}{
-		{"no credential", "", lookup, 401, "UNAUTHENTICATED"},
-		{"garbage credential", "not-a-token", lookup, 401, "UNAUTHENTICATED"},
-		{"reader may look up", reader, lookup, 501, "NOT_IMPLEMENTED"},
-		{"reader may not refund", reader, refund, 403, "PERMISSION_DENIED"},
-		{"reader asking for a ghost tool", reader, ghost, 403, "PERMISSION_DENIED"},
-		{"support may refund", support, refund, 501, "NOT_IMPLEMENTED"},
-		{"support may not close accounts", support, `{"tool_name":"accounts.close","arguments":{}}`, 403, "PERMISSION_DENIED"},
-		{"permitted tool, bad arguments", support, `{"tool_name":"orders.lookup","arguments":{}}`, 400, "ARGS_SCHEMA_INVALID"},
-		{"body names another agent", reader, `{"tool_name":"orders.lookup","arguments":{},"agent_id":"support_bot"}`, 400, "INVALID_REQUEST"},
+		{"no credential", "", lookup, 401, "UNAUTHENTICATED", ""},
+		{"garbage credential", "not-a-token", lookup, 401, "UNAUTHENTICATED", ""},
+		{"reader may look up", reader, lookup, 200, "", "ALLOW"},
+		{"reader may not refund", reader, refund, 403, "PERMISSION_DENIED", ""},
+		{"reader asking for a ghost tool", reader, ghost, 403, "PERMISSION_DENIED", ""},
+		{"support may refund", support, refund, 200, "", "REQUIRE_APPROVAL"},
+		{"support may not close accounts", support, `{"tool_name":"accounts.close","arguments":{}}`, 403, "PERMISSION_DENIED", ""},
+		{"permitted tool, bad arguments", support, `{"tool_name":"orders.lookup","arguments":{}}`, 400, "ARGS_SCHEMA_INVALID", ""},
+		{"body names another agent", reader, `{"tool_name":"orders.lookup","arguments":{},"agent_id":"support_bot"}`, 400, "INVALID_REQUEST", ""},
 	} {
 		status, body, hdr := do(t, client, addr, http.MethodPost, "/v1/tool-calls/evaluate", tc.token, tc.body)
-		if status != tc.status || !strings.Contains(body, `"code":"`+tc.code+`"`) {
-			t.Errorf("%s: %d %s; want %d %s", tc.name, status, body, tc.status, tc.code)
+		matched := status == tc.status
+		if tc.decision != "" {
+			matched = matched && strings.Contains(body, `"decision":"`+tc.decision+`"`)
+		} else {
+			matched = matched && strings.Contains(body, `"code":"`+tc.code+`"`)
+		}
+		if !matched {
+			t.Errorf("%s: %d %s; want %d %s %s", tc.name, status, body, tc.status, tc.code, tc.decision)
 		}
 		if (status == 401) != (hdr.Get("WWW-Authenticate") == "Bearer") {
 			t.Errorf("%s: WWW-Authenticate = %q on a %d", tc.name, hdr.Get("WWW-Authenticate"), status)
@@ -242,6 +315,27 @@ func TestRunningServiceAuthenticatesAndAuthorizes(t *testing.T) {
 	}
 }
 
+func TestRunningServiceExecutesReadsAndCreatesApprovals(t *testing.T) {
+	addr, cancel, done, out := startServer(t, "127.0.0.1:0", 3*time.Second)
+	defer func() { cancel(); <-done }()
+	client := newTestClient(t)
+
+	lookup := `{"tool_name":"orders.lookup","arguments":{"tenant_id":"t_acme","order_id":"ord_1042"},"idempotency_key":"idem_key_1"}`
+	status, body, _ := do(t, client, addr, http.MethodPost, "/v1/tool-calls/execute", testToken(testReaderAgent), lookup)
+	if status != http.StatusOK || !strings.Contains(body, `"status":"SUCCEEDED"`) || !strings.Contains(body, `"operation":"orders.lookup"`) {
+		t.Errorf("read execution: %d %s", status, body)
+	}
+
+	refund := `{"tool_name":"payments.refund","arguments":{"tenant_id":"t_acme","order_id":"ord_1","amount_cents":500,"reason":"x"},"idempotency_key":"idem_key_2"}`
+	status, body, _ = do(t, client, addr, http.MethodPost, "/v1/tool-calls/execute", testToken(testSupportAgent), refund)
+	if status != http.StatusAccepted || !strings.Contains(body, `"decision":"REQUIRE_APPROVAL"`) || !strings.Contains(body, `"status":"PENDING"`) {
+		t.Errorf("approval creation: %d %s", status, body)
+	}
+	if strings.Contains(out.String(), "t_acme") || strings.Contains(out.String(), "ord_1042") {
+		t.Errorf("logs contain argument values: %s", out.String())
+	}
+}
+
 // The shipped example agent file must start the service, and must not let
 // anyone in: it holds placeholder hashes only.
 func TestExampleAgentFileStartsButAuthenticatesNoOne(t *testing.T) {
@@ -250,7 +344,7 @@ func TestExampleAgentFileStartsButAuthenticatesNoOne(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		done <- run(ctx, envLookup(map[string]string{
-			"HTTP_ADDR": "127.0.0.1:0", "TOOL_REGISTRY_PATH": exampleRegistryPath(), "AGENT_CONFIG_PATH": exampleAgentsPath(),
+			"HTTP_ADDR": "127.0.0.1:0", "TOOL_REGISTRY_PATH": exampleRegistryPath(), "AGENT_CONFIG_PATH": exampleAgentsPath(), "POLICY_CONFIG_PATH": examplePolicyPath(),
 		}), out, errOut)
 	}()
 	addr := waitListening(t, out)
