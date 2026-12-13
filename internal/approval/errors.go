@@ -28,6 +28,10 @@ var (
 	// by the canonical encoder.
 	ErrInvalidArguments = errors.New("approval: invalid arguments")
 
+	// ErrReviewDataTooLarge means the configured review fields exceed the
+	// bounded snapshot size.
+	ErrReviewDataTooLarge = errors.New("approval: review data too large")
+
 	// ErrInvalidTTL means the requested lifetime is negative or exceeds MaxTTL.
 	ErrInvalidTTL = errors.New("approval: invalid time to live")
 

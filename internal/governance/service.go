@@ -353,6 +353,8 @@ func approvalFailure(err error) error {
 		return failure(CodeApprovalNotRequired, err)
 	case errors.Is(err, approval.ErrCapacity):
 		return failure(CodeApprovalCapacity, err)
+	case errors.Is(err, approval.ErrReviewDataTooLarge):
+		return failure(CodeReviewDataTooLarge, err)
 	case errors.Is(err, approval.ErrAudit):
 		return failure(CodeAuditUnavailable, err)
 	case errors.Is(err, approval.ErrUnavailable):

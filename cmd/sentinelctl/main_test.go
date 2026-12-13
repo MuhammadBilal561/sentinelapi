@@ -14,6 +14,7 @@ import (
 	"testing/iotest"
 
 	"github.com/MuhammadBilal561/sentinelapi/internal/authn"
+	"github.com/MuhammadBilal561/sentinelapi/internal/reviewers"
 )
 
 func fixedRandom() *bytes.Reader {
@@ -25,8 +26,9 @@ func fixedRandom() *bytes.Reader {
 }
 
 var (
-	tokenRe = regexp.MustCompile(`sapi_[a-z0-9]+\.[A-Za-z0-9_-]+`)
-	entryRe = regexp.MustCompile(`\{ "key_id": "([a-z0-9]+)", "hash": "(sha256:[0-9a-f]{64})" \}`)
+	tokenRe         = regexp.MustCompile(`sapi_[a-z0-9]+\.[A-Za-z0-9_-]+`)
+	reviewerTokenRe = regexp.MustCompile(`srev_[a-z0-9]+\.[A-Za-z0-9_-]+`)
+	entryRe         = regexp.MustCompile(`\{ "key_id": "([a-z0-9]+)", "hash": "(sha256:[0-9a-f]{64})" \}`)
 )
 
 func TestNewKeyPrintsTokenOnceAndAMatchingHashEntry(t *testing.T) {
@@ -68,6 +70,54 @@ func TestNewKeyPrintsTokenOnceAndAMatchingHashEntry(t *testing.T) {
 	}
 }
 
+func TestNewReviewerKeyPrintsTokenOnceAndAMatchingHashEntry(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"new-reviewer-key", "-reviewer", "reviewer_one"}, fixedRandom(), &out, &errOut); code != exitOK {
+		t.Fatalf("exit %d; stderr %q", code, errOut.String())
+	}
+	if errOut.Len() != 0 {
+		t.Errorf("unexpected stderr: %q", errOut.String())
+	}
+	tokens := reviewerTokenRe.FindAllString(out.String(), -1)
+	if len(tokens) != 1 {
+		t.Fatalf("the reviewer token must appear exactly once, found %d times in:\n%s", len(tokens), out.String())
+	}
+	if tokenRe.MatchString(out.String()) {
+		t.Fatal("reviewer output contains an agent-shaped token")
+	}
+	m := entryRe.FindStringSubmatch(out.String())
+	if m == nil {
+		t.Fatalf("no key entry in output:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), `reviewer "reviewer_one"`) {
+		t.Error("output does not name the reviewer")
+	}
+	secret := strings.Split(tokens[0], ".")[1]
+	if strings.Contains(m[0], secret) {
+		t.Error("the reviewer hash entry contains the secret")
+	}
+	hash, ok := authn.ParseHash(m[2])
+	if !ok {
+		t.Fatal("printed hash does not parse")
+	}
+	a, err := reviewers.New([]reviewers.KeyEntry{{ReviewerID: "reviewer_one", KeyID: m[1], Hash: hash}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := a.Authenticate(tokens[0]); err != nil || p.ReviewerID() != "reviewer_one" {
+		t.Fatalf("the printed reviewer token does not match the printed entry: %v", err)
+	}
+}
+
+func TestNewReviewerKeyRejectsInvalidReviewerID(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"new-reviewer-key", "-reviewer", "Bad Reviewer"}, fixedRandom(), &out, &errOut); code != exitUsage {
+		t.Fatalf("exit %d, want %d", code, exitUsage)
+	}
+	if out.Len() != 0 {
+		t.Errorf("printed to stdout: %q", out.String())
+	}
+}
 func TestNewKeyWithoutAgentFlag(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"new-key"}, fixedRandom(), &out, &errOut); code != exitOK {
@@ -119,6 +169,11 @@ func TestFailuresPrintNoCredential(t *testing.T) {
 	if code := run([]string{"new-key"}, iotest.ErrReader(errors.New("boom")), &out, &errOut); code != exitFailure || out.Len() != 0 {
 		t.Errorf("reader error: exit %d, stdout %q", code, out.String())
 	}
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"new-reviewer-key"}, bytes.NewReader(nil), &out, &errOut); code != exitFailure || out.Len() != 0 {
+		t.Errorf("reviewer reader error: exit %d, stdout %q", code, out.String())
+	}
 }
 
 func TestUsageErrors(t *testing.T) {
@@ -162,7 +217,8 @@ func TestUnknownCommandIsNotEchoedUnbounded(t *testing.T) {
 func TestSentinelctlImportsStayNarrow(t *testing.T) {
 	allowed := map[string]bool{
 		"crypto/rand": true, "flag": true, "fmt": true, "io": true, "os": true,
-		"github.com/MuhammadBilal561/sentinelapi/internal/authn": true,
+		"github.com/MuhammadBilal561/sentinelapi/internal/authn":     true,
+		"github.com/MuhammadBilal561/sentinelapi/internal/reviewers": true,
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {

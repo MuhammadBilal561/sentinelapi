@@ -23,6 +23,12 @@ func TestParseBuildsWorkingAuthenticatorAndAuthorizer(t *testing.T) {
 	if d.Agents() != 2 || d.Keys() != 3 {
 		t.Fatalf("Agents=%d Keys=%d", d.Agents(), d.Keys())
 	}
+	if !d.HasAgent("reader_bot") || !d.HasAgent("support_bot") || d.HasAgent("ghost_bot") {
+		t.Fatal("HasAgent does not reflect the loaded agent IDs")
+	}
+	if !d.HasKeyHash(k1.Hash) || !d.HasKeyHash(k2.Hash) || d.HasKeyHash([authn.HashLen]byte{0xff}) {
+		t.Fatal("HasKeyHash does not reflect the loaded credential hashes")
+	}
 	for _, tc := range []struct {
 		token, agent, tool string
 		allowed            bool
@@ -51,6 +57,10 @@ func TestParseBuildsWorkingAuthenticatorAndAuthorizer(t *testing.T) {
 func TestDirectoryHalvesAreIndependentTypes(t *testing.T) {
 	var _ *authn.Authenticator = (&Directory{}).Authenticator()
 	var _ *authz.Authorizer = (&Directory{}).Authorizer()
+	var nilDirectory *Directory
+	if nilDirectory.HasAgent("reader_bot") {
+		t.Fatal("a nil Directory must have no agents")
+	}
 }
 
 func TestExampleConfigurationLoadsAgainstTheExampleRegistry(t *testing.T) {

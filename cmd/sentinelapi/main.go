@@ -1,11 +1,11 @@
 // Command sentinelapi runs the SentinelAPI HTTP service.
 //
 // The service loads the tool registry, agent configuration, tenant policy,
-// mock executors, audit ledger and approval manager before it listens. A
-// caller must present an agent credential; the service checks tool permission,
-// validates arguments, applies tenant policy and executes allowed reads or
-// approved writes. There is no TLS and no durable storage: run it on loopback
-// only and treat all execution as simulated.
+// reviewer configuration, mock executors, audit ledger and approval manager
+// before it listens. Agents authenticate to tool-call routes; reviewers use a
+// separate credential namespace for the approval routes. There is no TLS and
+// no durable storage: run it on loopback only and treat all execution as
+// simulated.
 package main
 
 import (
@@ -29,6 +29,7 @@ import (
 	"github.com/MuhammadBilal561/sentinelapi/internal/governance"
 	"github.com/MuhammadBilal561/sentinelapi/internal/policy"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
+	"github.com/MuhammadBilal561/sentinelapi/internal/reviewers"
 )
 
 const (
@@ -91,6 +92,20 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 	logger.Info("policy configuration loaded", "path", cfg.PolicyConfigPath,
 		"policy_version", pol.Version(), "agents", pol.Agents(), "tool_mappings", pol.ToolMappings())
 
+	reviewerDir, err := reviewers.Load(cfg.ReviewerConfigPath, dir.HasAgent, reg.Has)
+	if err != nil {
+		logger.Error("cannot load reviewer configuration", "path", cfg.ReviewerConfigPath, "error", err.Error())
+		return exitConfig
+	}
+	for _, hash := range reviewerDir.KeyHashes() {
+		if dir.HasKeyHash(hash) {
+			logger.Error("reviewer configuration reuses an agent credential hash")
+			return exitConfig
+		}
+	}
+	logger.Info("reviewer configuration loaded", "path", cfg.ReviewerConfigPath,
+		"reviewers", reviewerDir.Reviewers(), "keys", reviewerDir.Keys())
+
 	executors, err := executor.NewMockRegistry()
 	if err != nil {
 		logger.Error("cannot configure tool executors", "error", err.Error())
@@ -128,6 +143,8 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 			Authenticator: dir.Authenticator(),
 			Authorizer:    dir.Authorizer(),
 			Governor:      governor,
+			Reviewers:     reviewerDir,
+			Approvals:     approvals,
 		}),
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		ReadTimeout:       cfg.ReadTimeout,

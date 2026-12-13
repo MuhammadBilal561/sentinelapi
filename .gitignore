@@ -30,4 +30,6 @@ tmp/
 # Agent credentials and configuration (never commit real ones)
 agents.json
 *.agents.json
+reviewers.json
+*.reviewers.json
 sentinel-private/

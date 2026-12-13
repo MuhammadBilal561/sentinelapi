@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -487,6 +488,42 @@ func TestPreExecutionAuditFailurePreventsExecutor(t *testing.T) {
 	assertEventTypes(t, ledger, audit.EventPolicyAllowed)
 }
 
+func TestOversizedReviewDataFailsBeforeApprovalCreation(t *testing.T) {
+	const doc = `{"registry_version":1,"tools":[{
+		"name":"test.review","version":1,"risk":"write","executor":"test.spy",
+		"review_fields":["reason"],"audit_fields":[],
+		"args_schema":{"type":"object","additionalProperties":false,
+			"properties":{"tenant_id":{"type":"string"},"reason":{"type":"string"}},"required":["tenant_id","reason"]}}]}`
+	reg, err := registry.Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spy := &spyExecutor{}
+	pol := testPolicy(t, reg, "support_bot")
+	ledger, err := audit.New(audit.Config{Capacity: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvals, err := approval.New(approval.Config{Capacity: 100, Audit: ledger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execs, err := executor.NewRegistry(executor.Registration{ID: "test.spy", Executor: spy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := testService(t, reg, pol, execs, ledger, approvals)
+	_, err = svc.Execute(context.Background(), ExecuteRequest{
+		Principal: testPrincipal(t, "support_bot"),
+		ToolName:  "test.review",
+		Arguments: map[string]any{"tenant_id": "t_acme", "reason": strings.Repeat("a", approval.MaxReviewDataBytes)},
+	})
+	requireCode(t, err, CodeReviewDataTooLarge)
+	if spy.Calls() != 0 {
+		t.Fatalf("executor calls = %d, want 0", spy.Calls())
+	}
+	assertEventTypes(t, ledger, audit.EventPolicyApprovalRequired)
+}
 func TestAllowedReadEventOrder(t *testing.T) {
 	spy := &spyExecutor{}
 	svc, ledger, _ := integrationService(t, spy, 100, nil)

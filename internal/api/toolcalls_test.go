@@ -571,13 +571,16 @@ func TestNotFoundAndMethodNotAllowedUseTheJSONErrorFormat(t *testing.T) {
 		return rec
 	}
 
-	notFound := []string{"/", "/nope", "/v1", "/v1/", "/v1/tool-calls", "/v1/tool-calls/", "/v1/tool-calls/other", "/healthz/extra", "/admin"}
+	notFound := []string{"/", "/nope", "/v1", "/v1/", "/v1/tool-calls", "/v1/tool-calls/", "/v1/tool-calls/other", "/v1/approvals/extra/extra", "/healthz/extra", "/admin"}
 	for _, p := range notFound {
 		expectError(t, do(http.MethodGet, p), http.StatusNotFound, CodeNotFound, "")
 	}
 
+	approvalID := "apr_0000000000000001"
 	routes := map[string]string{
 		evaluatePath: "POST", executePath: "POST", "/healthz": "GET, HEAD", "/readyz": "GET, HEAD",
+		"/v1/approvals": "GET", "/v1/approvals/" + approvalID: "GET",
+		"/v1/approvals/" + approvalID + "/approve": "POST", "/v1/approvals/" + approvalID + "/reject": "POST",
 	}
 	for path, allow := range routes {
 		for _, method := range []string{http.MethodPut, http.MethodDelete, http.MethodPatch} {
@@ -593,6 +596,12 @@ func TestNotFoundAndMethodNotAllowedUseTheJSONErrorFormat(t *testing.T) {
 	}
 	for _, path := range []string{"/healthz", "/readyz"} {
 		expectError(t, do(http.MethodPost, path), http.StatusMethodNotAllowed, CodeMethodNotAllowed, "")
+	}
+	for _, path := range []string{"/v1/approvals", "/v1/approvals/" + approvalID} {
+		expectError(t, do(http.MethodPost, path), http.StatusMethodNotAllowed, CodeMethodNotAllowed, "")
+	}
+	for _, path := range []string{"/v1/approvals/" + approvalID + "/approve", "/v1/approvals/" + approvalID + "/reject"} {
+		expectError(t, do(http.MethodGet, path), http.StatusMethodNotAllowed, CodeMethodNotAllowed, "")
 	}
 }
 

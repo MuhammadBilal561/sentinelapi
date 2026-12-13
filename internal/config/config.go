@@ -18,16 +18,17 @@ import (
 
 // Environment variable names.
 const (
-	EnvHTTPAddr          = "HTTP_ADDR"
-	EnvLogLevel          = "LOG_LEVEL"
-	EnvReadHeaderTimeout = "HTTP_READ_HEADER_TIMEOUT"
-	EnvReadTimeout       = "HTTP_READ_TIMEOUT"
-	EnvWriteTimeout      = "HTTP_WRITE_TIMEOUT"
-	EnvIdleTimeout       = "HTTP_IDLE_TIMEOUT"
-	EnvShutdownTimeout   = "SHUTDOWN_TIMEOUT"
-	EnvToolRegistryPath  = "TOOL_REGISTRY_PATH"
-	EnvAgentConfigPath   = "AGENT_CONFIG_PATH"
-	EnvPolicyConfigPath  = "POLICY_CONFIG_PATH"
+	EnvHTTPAddr           = "HTTP_ADDR"
+	EnvLogLevel           = "LOG_LEVEL"
+	EnvReadHeaderTimeout  = "HTTP_READ_HEADER_TIMEOUT"
+	EnvReadTimeout        = "HTTP_READ_TIMEOUT"
+	EnvWriteTimeout       = "HTTP_WRITE_TIMEOUT"
+	EnvIdleTimeout        = "HTTP_IDLE_TIMEOUT"
+	EnvShutdownTimeout    = "SHUTDOWN_TIMEOUT"
+	EnvToolRegistryPath   = "TOOL_REGISTRY_PATH"
+	EnvAgentConfigPath    = "AGENT_CONFIG_PATH"
+	EnvPolicyConfigPath   = "POLICY_CONFIG_PATH"
+	EnvReviewerConfigPath = "REVIEWER_CONFIG_PATH"
 )
 
 // DefaultToolRegistryPath is where the tool registry is read from when
@@ -36,8 +37,8 @@ const (
 // set an absolute path.
 const DefaultToolRegistryPath = "examples/config/tools.json"
 
-// maxPathLen bounds TOOL_REGISTRY_PATH. It is far above any real path and only
-// exists to refuse absurd values early.
+// maxPathLen bounds every configured file path. It is far above any real path
+// and only exists to refuse absurd values early.
 const maxPathLen = 4096
 
 // Config is the validated runtime configuration.
@@ -61,6 +62,10 @@ type Config struct {
 	// PolicyConfigPath is the tenant policy configuration file loaded at
 	// startup. It has no default and must be set.
 	PolicyConfigPath string
+
+	// ReviewerConfigPath is the reviewer credential and scope configuration
+	// file loaded at startup. It has no default and must be set.
+	ReviewerConfigPath string
 }
 
 // LookupFunc looks up an environment variable, like os.LookupEnv.
@@ -129,6 +134,14 @@ func Load(lookup LookupFunc) (Config, error) {
 		errs = append(errs, fmt.Errorf("invalid %s %q: %w", EnvPolicyConfigPath, truncate(v, 200), err))
 	} else {
 		cfg.PolicyConfigPath = v
+	}
+
+	if v, ok := value(lookup, EnvReviewerConfigPath); !ok {
+		errs = append(errs, fmt.Errorf("%s is required: set it to the path of the reviewer configuration file (see README)", EnvReviewerConfigPath))
+	} else if err := validatePath(v); err != nil {
+		errs = append(errs, fmt.Errorf("invalid %s %q: %w", EnvReviewerConfigPath, truncate(v, 200), err))
+	} else {
+		cfg.ReviewerConfigPath = v
 	}
 
 	durations := []struct {

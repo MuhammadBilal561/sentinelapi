@@ -24,6 +24,7 @@ var errorStatuses = map[ErrorCode]int{
 	CodeApprovalMismatch:        http.StatusForbidden,
 	CodeApprovalNotRequired:     http.StatusConflict,
 	CodeApprovalCapacity:        http.StatusServiceUnavailable,
+	CodeReviewDataTooLarge:      http.StatusRequestEntityTooLarge,
 	CodeAuditUnavailable:        http.StatusServiceUnavailable,
 	CodeExecutorUnavailable:     http.StatusServiceUnavailable,
 	CodeExecutionFailed:         http.StatusInternalServerError,
@@ -49,6 +50,7 @@ const (
 	CodeApprovalMismatch        ErrorCode = "APPROVAL_MISMATCH"
 	CodeApprovalNotRequired     ErrorCode = "APPROVAL_NOT_REQUIRED"
 	CodeApprovalCapacity        ErrorCode = "APPROVAL_CAPACITY_REACHED"
+	CodeReviewDataTooLarge      ErrorCode = "REVIEW_DATA_TOO_LARGE"
 	CodeAuditUnavailable        ErrorCode = "AUDIT_UNAVAILABLE"
 	CodeExecutorUnavailable     ErrorCode = "EXECUTOR_UNAVAILABLE"
 	CodeExecutionFailed         ErrorCode = "EXECUTION_FAILED"
