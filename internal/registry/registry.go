@@ -7,10 +7,10 @@
 //
 // It validates the SHAPE of tool arguments. It does not decide whether anyone
 // may call a tool (authorization, M3), it does not apply policy or approvals,
-// and it never calls an executor: the executor field of a tool is an opaque
-// label that is stored and returned, nothing more. Passing validation means
-// "these arguments are well formed for this tool", never "this call is
-// allowed".
+// and it never calls an executor: the executor field of a tool is trusted
+// metadata that is stored and returned, and approval fingerprints bind it, but
+// this package never dispatches to it. Passing validation means "these
+// arguments are well formed for this tool", never "this call is allowed".
 //
 // # File format
 //
@@ -276,6 +276,11 @@ func newRegistry(version int, tools []*tool) *Registry {
 // starting with a lowercase ASCII letter followed by lowercase ASCII letters,
 // digits or underscores. Examples: orders.lookup, payments.refund.
 func ValidToolName(s string) bool { return validIdentifier(s) }
+
+// ValidExecutorID reports whether s is a valid executor identifier. Executor
+// IDs use the same grammar as tool names; the registry loader and approval
+// fingerprints both use this function so their metadata rules stay aligned.
+func ValidExecutorID(s string) bool { return validIdentifier(s) }
 
 // MaxIdentifierLen is the longest tool name or executor identifier.
 const MaxIdentifierLen = 64
