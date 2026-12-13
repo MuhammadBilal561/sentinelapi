@@ -1,0 +1,16 @@
+{
+  "reviewers_version": 1,
+  "reviewers": [
+    {
+      "reviewer_id": "reviewer_alice",
+      "keys": [
+        {
+          "key_id": "examplereviewer1",
+          "hash": "sha256:00000000000000000000000000000000000000000000000000000000000000a4"
+        }
+      ],
+      "allowed_agents": ["reader_bot", "support_bot", "admin_bot"],
+      "allowed_tools": ["orders.lookup", "payments.refund", "accounts.close"]
+    }
+  ]
+}

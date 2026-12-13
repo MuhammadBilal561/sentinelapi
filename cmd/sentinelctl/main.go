@@ -1,14 +1,16 @@
-// Command sentinelctl is the operator tool for SentinelAPI agent credentials.
+// Command sentinelctl is the operator tool for SentinelAPI agent and reviewer
+// credentials.
 //
-// It currently has one command:
+// It has two commands:
 //
 //	sentinelctl new-key [-agent AGENT_ID]
+//	sentinelctl new-reviewer-key [-reviewer REVIEWER_ID]
 //
-// new-key generates a random credential with crypto/rand and prints it ONCE,
-// together with the entry to paste into the "keys" array of agents.json. The
-// entry holds only the SHA-256 of the secret: the token cannot be recovered
-// from it, and sentinelctl never stores the token anywhere. If it is lost,
-// generate a new key and replace the entry.
+// Both generate a random credential with crypto/rand and print it ONCE,
+// together with the entry to paste into the matching "keys" array. The entry
+// holds only the SHA-256 of the secret: the token cannot be recovered from it,
+// and sentinelctl never stores the token anywhere. If it is lost, generate a
+// new key and replace the entry.
 //
 // sentinelctl reads and writes no files, makes no network calls and does not
 // touch a running service. It does not import the HTTP server, the registry or
@@ -23,6 +25,7 @@ import (
 	"os"
 
 	"github.com/MuhammadBilal561/sentinelapi/internal/authn"
+	"github.com/MuhammadBilal561/sentinelapi/internal/reviewers"
 )
 
 const (
@@ -37,8 +40,10 @@ func main() {
 
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: sentinelctl new-key [-agent AGENT_ID]
+       sentinelctl new-reviewer-key [-reviewer REVIEWER_ID]
 
-new-key  generate a credential; the token is printed once and is never stored.
+new-key           generate an agent credential; the token is printed once.
+new-reviewer-key  generate a reviewer credential; the token is printed once.
 `)
 }
 
@@ -52,6 +57,8 @@ func run(args []string, random io.Reader, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "new-key":
 		return newKey(args[1:], random, stdout, stderr)
+	case "new-reviewer-key":
+		return newReviewerKey(args[1:], random, stdout, stderr)
 	case "help", "-h", "-help", "--help":
 		usage(stdout)
 		return exitOK
@@ -99,6 +106,47 @@ Add this entry to the "keys" array of %s in agents.json (it holds only a hash):
   { "key_id": %q, "hash": %q }
 
 Never commit the token or a real agents.json to version control, and send the
+token only over HTTPS unless both ends are on the same loopback interface.
+`, key.Token, target, key.ID, authn.FormatHash(key.Hash))
+	return exitOK
+}
+
+func newReviewerKey(args []string, random io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("new-reviewer-key", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	reviewer := fs.String("reviewer", "", "reviewer ID the key is for (only used to label the output)")
+	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "sentinelctl: new-reviewer-key takes no arguments")
+		return exitUsage
+	}
+	if *reviewer != "" && !reviewers.ValidReviewerID(*reviewer) {
+		fmt.Fprintf(stderr, "sentinelctl: invalid reviewer ID: use %d-%d characters, a lowercase letter then lowercase letters, digits, underscores or hyphens\n",
+			reviewers.MinReviewerIDLen, reviewers.MaxReviewerIDLen)
+		return exitUsage
+	}
+
+	key, err := reviewers.GenerateKey(random)
+	if err != nil {
+		fmt.Fprintln(stderr, "sentinelctl: cannot generate a reviewer key: no secure random bytes available")
+		return exitFailure
+	}
+
+	target := "a reviewer"
+	if *reviewer != "" {
+		target = fmt.Sprintf("reviewer %q", *reviewer)
+	}
+	fmt.Fprintf(stdout, `REVIEWER TOKEN (shown once - give it to the reviewer through your secret manager; it cannot be recovered):
+
+  %s
+
+Add this entry to the "keys" array of %s in reviewers.json (it holds only a hash):
+
+  { "key_id": %q, "hash": %q }
+
+Never commit the token or a real reviewers.json to version control, and send the
 token only over HTTPS unless both ends are on the same loopback interface.
 `, key.Token, target, key.ID, authn.FormatHash(key.Hash))
 	return exitOK

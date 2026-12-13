@@ -57,6 +57,8 @@ func parseLimits() canonical.Limits {
 type Directory struct {
 	authenticator *authn.Authenticator
 	authorizer    *authz.Authorizer
+	agentIDs      map[string]struct{}
+	keyHashes     map[[authn.HashLen]byte]struct{}
 	agents, keys  int
 }
 
@@ -68,6 +70,24 @@ func (d *Directory) Authorizer() *authz.Authorizer { return d.authorizer }
 
 // Agents returns how many agents were loaded.
 func (d *Directory) Agents() int { return d.agents }
+
+// HasAgent reports whether agent was part of the loaded configuration.
+func (d *Directory) HasAgent(agent string) bool {
+	if d == nil {
+		return false
+	}
+	_, ok := d.agentIDs[agent]
+	return ok
+}
+
+// HasKeyHash reports whether an agent credential uses this secret hash.
+func (d *Directory) HasKeyHash(hash [authn.HashLen]byte) bool {
+	if d == nil {
+		return false
+	}
+	_, ok := d.keyHashes[hash]
+	return ok
+}
 
 // Keys returns how many credentials were loaded.
 func (d *Directory) Keys() int { return d.keys }
@@ -197,9 +217,19 @@ func Parse(data []byte, toolExists func(tool string) bool) (*Directory, error) {
 	if err != nil {
 		return nil, &LoadError{Kind: KindPermission, Msg: "permission table was refused", Err: oneLine(err)}
 	}
+	agentIDs := make(map[string]struct{}, len(grants))
+	for agent := range grants {
+		agentIDs[agent] = struct{}{}
+	}
+	keyHashes := make(map[[authn.HashLen]byte]struct{}, len(entries))
+	for _, entry := range entries {
+		keyHashes[entry.Hash] = struct{}{}
+	}
 	return &Directory{
 		authenticator: authenticator,
 		authorizer:    authorizer,
+		agentIDs:      agentIDs,
+		keyHashes:     keyHashes,
 		agents:        len(grants),
 		keys:          len(entries),
 	}, nil

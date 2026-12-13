@@ -39,9 +39,10 @@ func failStartup(t *testing.T, env map[string]string) (stdout, stderr string) {
 
 func baseEnv(t *testing.T) map[string]string {
 	return map[string]string{
-		"TOOL_REGISTRY_PATH": exampleRegistryPath(),
-		"AGENT_CONFIG_PATH":  validAgentsPath(t),
-		"POLICY_CONFIG_PATH": validPolicyPath(t),
+		"TOOL_REGISTRY_PATH":   exampleRegistryPath(),
+		"AGENT_CONFIG_PATH":    validAgentsPath(t),
+		"POLICY_CONFIG_PATH":   validPolicyPath(t),
+		"REVIEWER_CONFIG_PATH": validReviewersPath(t),
 	}
 }
 
@@ -124,6 +125,91 @@ func TestStartupFailsClosedWithAnUnusablePolicyFile(t *testing.T) {
 				t.Errorf("unexpected stderr: %q", stderr)
 			}
 		})
+	}
+}
+
+func TestStartupRequiresReviewerConfigPath(t *testing.T) {
+	for name, set := range map[string]func(map[string]string){
+		"unset":      func(e map[string]string) { delete(e, "REVIEWER_CONFIG_PATH") },
+		"empty":      func(e map[string]string) { e["REVIEWER_CONFIG_PATH"] = "" },
+		"whitespace": func(e map[string]string) { e["REVIEWER_CONFIG_PATH"] = "  " },
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := baseEnv(t)
+			set(env)
+			stdout, stderr := failStartup(t, env)
+			if !strings.Contains(stderr, "REVIEWER_CONFIG_PATH") || !strings.Contains(stderr, "required") {
+				t.Errorf("stderr should say REVIEWER_CONFIG_PATH is required: %q", stderr)
+			}
+			if stdout != "" {
+				t.Errorf("nothing should be logged before the configuration is valid: %q", stdout)
+			}
+		})
+	}
+}
+
+func TestStartupDoesNotFallBackToAnExampleReviewerFile(t *testing.T) {
+	t.Chdir(repoRoot())
+	env := baseEnv(t)
+	delete(env, "REVIEWER_CONFIG_PATH")
+	failStartup(t, env)
+}
+
+func TestStartupFailsClosedWithAnUnusableReviewerFile(t *testing.T) {
+	good := string(testReviewersJSON())
+	reviewersStart := strings.Index(good, `"reviewers":[`) + len(`"reviewers":[`)
+	reviewersEnd := strings.LastIndex(good, `]}`)
+	reviewerObject := good[reviewersStart:reviewersEnd]
+	duplicated := strings.Replace(good, `"reviewers":[`, `"reviewers":[`+reviewerObject+`,`, 1)
+	secondReviewer := strings.Replace(reviewerObject, `"reviewer_id":"reviewer_one"`, `"reviewer_id":"reviewer_two"`, 1)
+	duplicateCredential := strings.Replace(good, `"reviewers":[`, `"reviewers":[`+secondReviewer+`,`, 1)
+	cases := map[string]string{
+		"missing file":         "",
+		"directory":            "DIR",
+		"empty file":           writeReviewers(t, nil),
+		"malformed JSON":       writeReviewers(t, []byte(`{"reviewers_version":1,`)),
+		"duplicate key":        writeReviewers(t, []byte(strings.Replace(good, `"reviewers_version":1`, `"reviewers_version":1,"reviewers_version":1`, 1))),
+		"unknown field":        writeReviewers(t, []byte(strings.Replace(good, `"reviewers_version":1`, `"reviewers_version":1,"roles":[]`, 1))),
+		"unregistered tool":    writeReviewers(t, []byte(strings.Replace(good, `"orders.lookup"`, `"orders.refund"`, 1))),
+		"unknown agent":        writeReviewers(t, []byte(strings.Replace(good, `"reader_bot"`, `"ghost_bot"`, 1))),
+		"no agents":            writeReviewers(t, []byte(strings.Replace(good, `"allowed_agents":["reader_bot","support_bot"]`, `"allowed_agents":[]`, 1))),
+		"no tools":             writeReviewers(t, []byte(strings.Replace(good, `"allowed_tools":["orders.lookup","payments.refund"]`, `"allowed_tools":[]`, 1))),
+		"bad hash":             writeReviewers(t, []byte(strings.Replace(good, testReviewerHash(), "sha256:nothex", 1))),
+		"duplicate reviewer":   writeReviewers(t, []byte(duplicated)),
+		"duplicate credential": writeReviewers(t, []byte(duplicateCredential)),
+	}
+	cases["directory"] = t.TempDir()
+	cases["missing file"] = cases["directory"] + "/absent.json"
+	for name, path := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := baseEnv(t)
+			env["REVIEWER_CONFIG_PATH"] = path
+			stdout, stderr := failStartup(t, env)
+			msgs := logMessages(t, stdout)
+			if indexOf(msgs, "cannot load reviewer configuration") < 0 {
+				t.Errorf("missing the startup error in logs: %v", msgs)
+			}
+			if indexOf(msgs, "reviewer configuration loaded") >= 0 {
+				t.Error("claimed the reviewer configuration was loaded")
+			}
+			if stderr != "" {
+				t.Errorf("unexpected stderr: %q", stderr)
+			}
+		})
+	}
+}
+
+func TestStartupRejectsReviewerCredentialReusedFromAgent(t *testing.T) {
+	bad := strings.Replace(string(testReviewersJSON()), testReviewerHash(), hashText(testKey(1)), 1)
+	env := baseEnv(t)
+	env["REVIEWER_CONFIG_PATH"] = writeReviewers(t, []byte(bad))
+	stdout, _ := failStartup(t, env)
+	msgs := logMessages(t, stdout)
+	if indexOf(msgs, "reviewer configuration reuses an agent credential hash") < 0 {
+		t.Errorf("missing reuse error: %v", msgs)
+	}
+	if indexOf(msgs, "reviewer configuration loaded") >= 0 {
+		t.Error("claimed the reviewer configuration was loaded")
 	}
 }
 
@@ -211,9 +297,10 @@ func TestStartupLoadsRegistryBeforeAgentsBeforeListening(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	msgs := logMessages(t, out.String())
 	reg, ag := indexOf(msgs, "tool registry loaded"), indexOf(msgs, "agent configuration loaded")
-	pol, ls := indexOf(msgs, "policy configuration loaded"), indexOf(msgs, "server listening")
-	if reg < 0 || ag < 0 || pol < 0 || ls < 0 || !(reg < ag && ag < pol && pol < ls) {
-		t.Fatalf("expected registry, agents, policy, then listening: %v", msgs)
+	pol, rev := indexOf(msgs, "policy configuration loaded"), indexOf(msgs, "reviewer configuration loaded")
+	ls := indexOf(msgs, "server listening")
+	if reg < 0 || ag < 0 || pol < 0 || rev < 0 || ls < 0 || !(reg < ag && ag < pol && pol < rev && rev < ls) {
+		t.Fatalf("expected registry, agents, policy, reviewers, then listening: %v", msgs)
 	}
 	if strings.Contains(out.String(), testToken(testSupportAgent)) || strings.Contains(out.String(), testKey(2).ID) {
 		t.Error("startup logs contain credential material")
@@ -336,6 +423,23 @@ func TestRunningServiceExecutesReadsAndCreatesApprovals(t *testing.T) {
 	}
 }
 
+func TestRunningServiceSeparatesReviewerAndAgentCredentials(t *testing.T) {
+	addr, cancel, done, _ := startServer(t, "127.0.0.1:0", 3*time.Second)
+	defer func() { cancel(); <-done }()
+	client := newTestClient(t)
+
+	if status, body, _ := do(t, client, addr, http.MethodGet, "/v1/approvals", testReviewerToken(), ""); status != http.StatusOK {
+		t.Errorf("reviewer token: %d %s", status, body)
+	}
+	if status, _, _ := do(t, client, addr, http.MethodGet, "/v1/approvals", testToken(testSupportAgent), ""); status != http.StatusUnauthorized {
+		t.Errorf("agent token on reviewer endpoint: %d, want 401", status)
+	}
+	if status, _, _ := do(t, client, addr, http.MethodPost, "/v1/tool-calls/evaluate", testReviewerToken(),
+		`{"tool_name":"orders.lookup","arguments":{"tenant_id":"t_acme","order_id":"ord_1"}}`); status != http.StatusUnauthorized {
+		t.Errorf("reviewer token on agent endpoint: %d, want 401", status)
+	}
+}
+
 // The shipped example agent file must start the service, and must not let
 // anyone in: it holds placeholder hashes only.
 func TestExampleAgentFileStartsButAuthenticatesNoOne(t *testing.T) {
@@ -344,7 +448,7 @@ func TestExampleAgentFileStartsButAuthenticatesNoOne(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		done <- run(ctx, envLookup(map[string]string{
-			"HTTP_ADDR": "127.0.0.1:0", "TOOL_REGISTRY_PATH": exampleRegistryPath(), "AGENT_CONFIG_PATH": exampleAgentsPath(), "POLICY_CONFIG_PATH": examplePolicyPath(),
+			"HTTP_ADDR": "127.0.0.1:0", "TOOL_REGISTRY_PATH": exampleRegistryPath(), "AGENT_CONFIG_PATH": exampleAgentsPath(), "POLICY_CONFIG_PATH": examplePolicyPath(), "REVIEWER_CONFIG_PATH": exampleReviewersPath(),
 		}), out, errOut)
 	}()
 	addr := waitListening(t, out)

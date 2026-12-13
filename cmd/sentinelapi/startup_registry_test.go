@@ -81,7 +81,7 @@ func mustFailStartup(t *testing.T, registryPath string) (stdout, stderr string, 
 	go func() {
 		done <- run(context.Background(), envLookup(map[string]string{
 			"HTTP_ADDR": addr, "TOOL_REGISTRY_PATH": registryPath, "AGENT_CONFIG_PATH": agentsPath,
-			"POLICY_CONFIG_PATH": policyPath,
+			"POLICY_CONFIG_PATH": policyPath, "REVIEWER_CONFIG_PATH": validReviewersPath(t),
 		}), &out, &errOut)
 	}()
 	select {
@@ -212,7 +212,7 @@ func TestStartupErrorHasNoSecretsOrFileContents(t *testing.T) {
 
 func TestDefaultRegistryPathIsRelativeToWorkingDirectory(t *testing.T) {
 	addr := freeAddr(t)
-	env := map[string]string{"HTTP_ADDR": addr, "AGENT_CONFIG_PATH": validAgentsPath(t), "POLICY_CONFIG_PATH": validPolicyPath(t)}
+	env := map[string]string{"HTTP_ADDR": addr, "AGENT_CONFIG_PATH": validAgentsPath(t), "POLICY_CONFIG_PATH": validPolicyPath(t), "REVIEWER_CONFIG_PATH": validReviewersPath(t)}
 
 	// From a directory without the example file, the default path fails closed.
 	t.Chdir(t.TempDir())
@@ -244,7 +244,7 @@ func TestInvalidRegistryPathValueIsAConfigurationError(t *testing.T) {
 	var out, errOut syncBuffer
 	code := run(context.Background(), envLookup(map[string]string{
 		"HTTP_ADDR": "127.0.0.1:0", "TOOL_REGISTRY_PATH": "tools\x00.json", "AGENT_CONFIG_PATH": validAgentsPath(t),
-		"POLICY_CONFIG_PATH": validPolicyPath(t),
+		"POLICY_CONFIG_PATH": validPolicyPath(t), "REVIEWER_CONFIG_PATH": validReviewersPath(t),
 	}), &out, &errOut)
 	if code != exitConfig || !strings.Contains(errOut.String(), "TOOL_REGISTRY_PATH") || out.String() != "" {
 		t.Fatalf("code=%d stderr=%q stdout=%q", code, errOut.String(), out.String())

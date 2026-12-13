@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/MuhammadBilal561/sentinelapi/internal/approval"
 	"github.com/MuhammadBilal561/sentinelapi/internal/authn"
 	"github.com/MuhammadBilal561/sentinelapi/internal/authz"
 	"github.com/MuhammadBilal561/sentinelapi/internal/governance"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
+	"github.com/MuhammadBilal561/sentinelapi/internal/reviewers"
 )
 
 type Governor interface {
@@ -38,6 +40,10 @@ type Options struct {
 	// Governor performs policy, approval, audit and execution. If nil, a
 	// validated tool call is answered with 503.
 	Governor Governor
+	// Reviewers authenticates reviewers and enforces their agent/tool scopes.
+	Reviewers *reviewers.Directory
+	// Approvals backs the reviewer approval endpoints.
+	Approvals *approval.Manager
 }
 
 // NewHandler returns the service's root handler with routing and middleware.
@@ -51,8 +57,9 @@ type Options struct {
 // Recovery sits inside the access log so a recovered panic is logged as a 500.
 // The two tool-call routes are additionally wrapped in RequireAgent, so a
 // request without a valid agent credential is refused before its body is read.
-// The health endpoints stay unauthenticated, and so do the 404 and 405
-// fallbacks, which reveal nothing but the fixed route list.
+// Approval routes use the separate RequireReviewer middleware. The health
+// endpoints stay unauthenticated, and so do the 404 and 405 fallbacks, which
+// reveal nothing but the fixed route list.
 func NewHandler(opts Options) http.Handler {
 	logger := opts.Logger
 	if logger == nil {
@@ -76,6 +83,23 @@ func NewHandler(opts Options) http.Handler {
 	mux.Handle("POST /v1/tool-calls/execute",
 		requireAgent(toolCallHandler(kindExecute, opts.Registry, opts.Authorizer, opts.Governor, logger)))
 	mux.HandleFunc("/v1/tool-calls/execute", methodNotAllowed("POST"))
+
+	var reviewerAuthenticator *reviewers.Authenticator
+	var reviewerAuthorizer *reviewers.Authorizer
+	if opts.Reviewers != nil {
+		reviewerAuthenticator = opts.Reviewers.Authenticator()
+		reviewerAuthorizer = opts.Reviewers.Authorizer()
+	}
+	requireReviewer := RequireReviewer(reviewerAuthenticator)
+	approvals := &approvalHandlers{approvals: opts.Approvals, authz: reviewerAuthorizer}
+	mux.Handle("GET /v1/approvals", requireReviewer(http.HandlerFunc(approvals.list)))
+	mux.HandleFunc("/v1/approvals", methodNotAllowed("GET"))
+	mux.Handle("GET /v1/approvals/{id}", requireReviewer(http.HandlerFunc(approvals.detail)))
+	mux.HandleFunc("/v1/approvals/{id}", methodNotAllowed("GET"))
+	mux.Handle("POST /v1/approvals/{id}/approve", requireReviewer(http.HandlerFunc(approvals.approve)))
+	mux.HandleFunc("/v1/approvals/{id}/approve", methodNotAllowed("POST"))
+	mux.Handle("POST /v1/approvals/{id}/reject", requireReviewer(http.HandlerFunc(approvals.reject)))
+	mux.HandleFunc("/v1/approvals/{id}/reject", methodNotAllowed("POST"))
 
 	mux.HandleFunc("/", notFound)
 

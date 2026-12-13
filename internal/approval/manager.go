@@ -70,6 +70,7 @@ type Approval struct {
 	ToolRisk     registry.Risk
 	ToolExecutor string
 	Fingerprint  ActionFingerprint
+	ReviewData   map[string]any
 	CreatedAt    time.Time
 	ExpiresAt    time.Time
 	ReviewerID   string
@@ -86,6 +87,7 @@ type approvalRecord struct {
 	ToolRisk     registry.Risk
 	ToolExecutor string
 	Fingerprint  ActionFingerprint
+	ReviewData   map[string]any
 	CreatedAt    time.Time
 	ExpiresAt    time.Time
 	ReviewerID   string
@@ -122,7 +124,9 @@ type Request struct {
 	TTL      time.Duration
 }
 
-// Create creates a PENDING approval when req.Decision requires approval.
+// Create creates a PENDING approval when req.Decision requires approval. It
+// snapshots only the tool's configured review fields, bounded to
+// MaxReviewDataBytes, for later reviewer display.
 func (m *Manager) Create(req Request) (Approval, error) {
 	if !m.usable() {
 		return Approval{}, ErrUnavailable
@@ -132,6 +136,10 @@ func (m *Manager) Create(req Request) (Approval, error) {
 	}
 
 	fingerprint, err := ComputeFingerprint(req.Action)
+	if err != nil {
+		return Approval{}, err
+	}
+	reviewData, err := snapshotReviewData(req.Action.Tool, req.Action.Arguments)
 	if err != nil {
 		return Approval{}, err
 	}
@@ -166,6 +174,7 @@ func (m *Manager) Create(req Request) (Approval, error) {
 		ToolRisk:     req.Action.Tool.Risk,
 		ToolExecutor: req.Action.Tool.Executor,
 		Fingerprint:  fingerprint,
+		ReviewData:   reviewData,
 		CreatedAt:    now,
 		ExpiresAt:    now.Add(ttl),
 	}
@@ -188,6 +197,26 @@ func (m *Manager) Get(id string) (Approval, error) {
 		return Approval{}, err
 	}
 	return rec.approval(), nil
+}
+
+// Available reports whether the manager was constructed with its required
+// dependencies.
+func (m *Manager) Available() bool { return m.usable() }
+
+// ListSummaries returns defensive copies of every stored approval without the
+// review-field snapshot, in unspecified order. Callers that expose them must
+// sort and filter. A nil or unusable manager returns nil.
+func (m *Manager) ListSummaries() []Approval {
+	if !m.usable() {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Approval, 0, len(m.approvals))
+	for _, rec := range m.approvals {
+		out = append(out, rec.summary())
+	}
+	return out
 }
 
 // Approve moves a pending approval to APPROVED.
@@ -388,7 +417,7 @@ func (m *Manager) expireLocked(rec *approvalRecord) error {
 	return nil
 }
 
-func (r *approvalRecord) approval() Approval {
+func (r *approvalRecord) summary() Approval {
 	return Approval{
 		ID:           r.ID,
 		Status:       r.Status,
@@ -403,6 +432,12 @@ func (r *approvalRecord) approval() Approval {
 		ReviewerID:   r.ReviewerID,
 		ConsumedAt:   r.ConsumedAt,
 	}
+}
+
+func (r *approvalRecord) approval() Approval {
+	a := r.summary()
+	a.ReviewData = cloneReviewData(r.ReviewData)
+	return a
 }
 
 func eventFor(rec *approvalRecord, eventType audit.EventType, reviewerID string) audit.Event {

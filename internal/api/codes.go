@@ -31,6 +31,7 @@ const (
 	CodeApprovalMismatch     = "APPROVAL_MISMATCH"
 	CodeApprovalNotRequired  = "APPROVAL_NOT_REQUIRED"
 	CodeApprovalCapacity     = "APPROVAL_CAPACITY_REACHED"
+	CodeReviewDataTooLarge   = "REVIEW_DATA_TOO_LARGE"
 	CodeAuditUnavailable     = "AUDIT_UNAVAILABLE"
 	CodeExecutorUnavailable  = "EXECUTOR_UNAVAILABLE"
 	CodeExecutionFailed      = "EXECUTION_FAILED"
@@ -101,6 +102,7 @@ var errorSpecs = []errorSpec{
 	{CodeApprovalMismatch, http.StatusForbidden, "The approval does not match this action."},
 	{CodeApprovalNotRequired, http.StatusConflict, "This tool call does not require an approval."},
 	{CodeApprovalCapacity, http.StatusServiceUnavailable, "The approval store is at capacity."},
+	{CodeReviewDataTooLarge, http.StatusRequestEntityTooLarge, "The reviewer-visible approval data is too large."},
 	{CodeAuditUnavailable, http.StatusServiceUnavailable, "The audit ledger is unavailable."},
 	{CodeExecutorUnavailable, http.StatusServiceUnavailable, "No executor is available for this tool."},
 	{CodeExecutionFailed, http.StatusInternalServerError, "The tool execution failed."},

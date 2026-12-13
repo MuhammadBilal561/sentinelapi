@@ -119,15 +119,11 @@ func TestErrorSpecsAreWellFormed(t *testing.T) {
 	}
 }
 
-// TestParserEndpointsUseOnlyTheThinGovernanceBoundary guards the promise that
-// these handlers only validate, authenticate, check tool permissions and
-// delegate to the governance boundary. Non-test code in the api package may
-// import the standard library and internal/canonical, internal/registry,
-// internal/authn, internal/authz and internal/governance. It may not import any
-// third-party package directly (the JSON Schema library stays behind the
-// registry), nor internal/agents (the loader belongs to startup, not to request
-// handling), nor any package whose name suggests policy, approval, audit,
-// storage, a gateway, an executor or configuration.
+// TestParserEndpointsUseOnlyTheThinGovernanceBoundary guards the API's
+// internal dependency boundary. Tool-call handlers may reach governance but not
+// approval or reviewer internals. The reviewer endpoints are the only files
+// allowed to use internal/reviewers, and only the reviewer endpoints plus the
+// router may use internal/approval.
 func TestParserEndpointsUseOnlyTheThinGovernanceBoundary(t *testing.T) {
 	const module = "github.com/MuhammadBilal561/sentinelapi/"
 	allowed := map[string]bool{
@@ -136,8 +132,12 @@ func TestParserEndpointsUseOnlyTheThinGovernanceBoundary(t *testing.T) {
 		module + "internal/authn":      true,
 		module + "internal/authz":      true,
 		module + "internal/governance": true,
+		module + "internal/reviewers":  true,
+		module + "internal/approval":   true,
 	}
-	banned := []string{"executor", "policy", "approval", "audit", "store", "gateway", "config", "agents"}
+	approvalFiles := map[string]bool{"approvals.go": true, "server.go": true}
+	reviewerFiles := map[string]bool{"approvals.go": true, "reviewer_auth.go": true, "server.go": true}
+	banned := []string{"executor", "policy", "audit", "store", "gateway", "config", "agents"}
 
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {
@@ -155,7 +155,13 @@ func TestParserEndpointsUseOnlyTheThinGovernanceBoundary(t *testing.T) {
 		for _, imp := range f.Imports {
 			path, _ := strconv.Unquote(imp.Path.Value)
 			if strings.HasPrefix(path, module) && !allowed[path] {
-				t.Errorf("%s imports %s; handlers may only use internal/canonical, registry, authn and authz", name, path)
+				t.Errorf("%s imports %s, which is outside the API's approved internal boundary", name, path)
+			}
+			if path == module+"internal/approval" && !approvalFiles[name] {
+				t.Errorf("%s imports approval internals; only the reviewer endpoints and router may", name)
+			}
+			if path == module+"internal/reviewers" && !reviewerFiles[name] {
+				t.Errorf("%s imports reviewer internals; only reviewer authentication/endpoints may", name)
 			}
 			if !strings.HasPrefix(path, module) && strings.Contains(strings.SplitN(path, "/", 2)[0], ".") {
 				t.Errorf("%s imports third-party package %s; the api package may only import the standard library and this module", name, path)
