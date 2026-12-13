@@ -217,7 +217,7 @@ func parseTool(i int, raw any) (*parsedTool, *LoadError) {
 	if !ok {
 		return nil, loadErr(KindStructure, name, toolWhere(i, fieldExecutor), "must be a string")
 	}
-	if !validIdentifier(executor) {
+	if !ValidExecutorID(executor) {
 		return nil, loadErr(KindMetadata, name, toolWhere(i, fieldExecutor),
 			"must be a lowercase dot-separated identifier such as mock.orders (metadata only; nothing is called)")
 	}
