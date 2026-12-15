@@ -16,6 +16,7 @@ import (
 	"github.com/MuhammadBilal561/sentinelapi/internal/audit"
 	"github.com/MuhammadBilal561/sentinelapi/internal/executor"
 	"github.com/MuhammadBilal561/sentinelapi/internal/governance"
+	"github.com/MuhammadBilal561/sentinelapi/internal/ownership"
 	"github.com/MuhammadBilal561/sentinelapi/internal/policy"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
 	"github.com/MuhammadBilal561/sentinelapi/internal/reviewers"
@@ -56,6 +57,15 @@ type governedHTTPFixture struct {
 
 func newGovernedHTTPFixture(t *testing.T) *governedHTTPFixture {
 	t.Helper()
+	resourceOwnership, err := ownership.Load(validOwnershipPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newGovernedHTTPFixtureWithOwnership(t, resourceOwnership)
+}
+
+func newGovernedHTTPFixtureWithOwnership(t *testing.T, resourceOwnership ownership.Provider) *governedHTTPFixture {
+	t.Helper()
 	reg, err := registry.Load(exampleRegistryPath())
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +104,7 @@ func newGovernedHTTPFixture(t *testing.T) *governedHTTPFixture {
 		Policy:    pol,
 		Approvals: approvals,
 		Executors: executors,
+		Ownership: resourceOwnership,
 		Audit:     ledger,
 	})
 	if err != nil {
@@ -248,5 +259,86 @@ func TestReviewerHTTPOperationsNeverInvokeExecutor(t *testing.T) {
 
 	if calls := f.spy.Calls(); calls != 0 {
 		t.Fatalf("reviewer operations invoked the executor %d times", calls)
+	}
+}
+
+type unavailableOwnership struct{}
+
+func (unavailableOwnership) Owner(ctx context.Context, ref ownership.ResourceRef) (string, error) {
+	return "", ownership.ErrUnavailable
+}
+
+func TestOwnershipHTTPDenialDoesNotExecute(t *testing.T) {
+	provider, err := ownership.NewStaticProvider([]ownership.Entry{
+		{ResourceType: "order", ResourceID: "ord_1", TenantID: "t_other"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newGovernedHTTPFixtureWithOwnership(t, provider)
+	status, body, _ := do(t, f.client, f.addr, http.MethodPost, "/v1/tool-calls/execute", testToken(testSupportAgent), refundCall(""))
+	if status != http.StatusForbidden || !strings.Contains(body, `"code":"OWNERSHIP_DENIED"`) {
+		t.Fatalf("ownership denial: %d %s", status, body)
+	}
+	if calls := f.spy.Calls(); calls != 0 {
+		t.Fatalf("executor calls = %d, want 0", calls)
+	}
+}
+
+func TestOwnershipHTTPProviderUnavailable(t *testing.T) {
+	f := newGovernedHTTPFixtureWithOwnership(t, unavailableOwnership{})
+	status, body, _ := do(t, f.client, f.addr, http.MethodPost, "/v1/tool-calls/execute", testToken(testSupportAgent), refundCall(""))
+	if status != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"OWNERSHIP_UNAVAILABLE"`) {
+		t.Fatalf("ownership unavailable: %d %s", status, body)
+	}
+	if calls := f.spy.Calls(); calls != 0 {
+		t.Fatalf("executor calls = %d, want 0", calls)
+	}
+}
+
+type mutableOwnership struct {
+	mu    sync.Mutex
+	owner string
+}
+
+func (p *mutableOwnership) Owner(ctx context.Context, ref ownership.ResourceRef) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", ownership.ErrUnavailable
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.owner, nil
+}
+
+func (p *mutableOwnership) SetOwner(owner string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.owner = owner
+}
+
+func TestReviewerHTTPApprovalThenChangedOwnershipDeniesExecution(t *testing.T) {
+	provider := &mutableOwnership{owner: "t_acme"}
+	f := newGovernedHTTPFixtureWithOwnership(t, provider)
+	agentToken := testToken(testSupportAgent)
+
+	status, body, _ := do(t, f.client, f.addr, http.MethodPost, "/v1/tool-calls/execute", agentToken, refundCall(""))
+	if status != http.StatusAccepted {
+		t.Fatalf("pending execute: %d %s", status, body)
+	}
+	id := pendingApprovalID(t, body)
+	if status, body, _ := do(t, f.client, f.addr, http.MethodPost, "/v1/approvals/"+id+"/approve", testReviewerToken(), ""); status != http.StatusOK {
+		t.Fatalf("reviewer approve: %d %s", status, body)
+	}
+
+	provider.SetOwner("t_other")
+	status, body, _ = do(t, f.client, f.addr, http.MethodPost, "/v1/tool-calls/execute", agentToken, refundCall(id))
+	if status != http.StatusForbidden || !strings.Contains(body, `"code":"OWNERSHIP_DENIED"`) {
+		t.Fatalf("changed ownership execute: %d %s", status, body)
+	}
+	if got := approvalStatus(t, f, id); got != "APPROVED" {
+		t.Fatalf("approval status = %s, want APPROVED", got)
+	}
+	if calls := f.spy.Calls(); calls != 0 {
+		t.Fatalf("executor calls = %d, want 0", calls)
 	}
 }

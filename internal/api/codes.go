@@ -34,6 +34,8 @@ const (
 	CodeReviewDataTooLarge   = "REVIEW_DATA_TOO_LARGE"
 	CodeAuditUnavailable     = "AUDIT_UNAVAILABLE"
 	CodeExecutorUnavailable  = "EXECUTOR_UNAVAILABLE"
+	CodeOwnershipDenied      = "OWNERSHIP_DENIED"
+	CodeOwnershipUnavailable = "OWNERSHIP_UNAVAILABLE"
 	CodeExecutionFailed      = "EXECUTION_FAILED"
 	CodeOutcomeUnknown       = "EXECUTION_OUTCOME_UNKNOWN"
 	CodeServiceUnavailable   = "SERVICE_UNAVAILABLE"
@@ -59,7 +61,8 @@ type errorSpec struct {
 //   - 415 UNSUPPORTED_MEDIA_TYPE: Content-Type is not application/json.
 //   - 400 INVALID_REQUEST: valid JSON whose envelope is wrong.
 //   - 401 UNAUTHENTICATED: the Authorization header is missing, malformed, or
-//     does not hold a valid agent credential. One message for every cause.
+//     does not hold a valid credential for the route's agent or reviewer
+//     namespace. One message for every cause.
 //   - 403 PERMISSION_DENIED: the agent is authenticated but has not been
 //     granted this tool. It is also the answer for a tool that does not exist,
 //     so a caller cannot probe which tools are registered.
@@ -69,13 +72,17 @@ type errorSpec struct {
 //   - 400 ARGS_SCHEMA_INVALID: the tool is registered but its arguments do not
 //     satisfy the tool's JSON Schema.
 //   - 403 POLICY_DENIED: tenant policy denied the call.
+//   - 403 OWNERSHIP_DENIED: the resource is missing or does not belong to the
+//     policy-authorized tenant. The response does not distinguish the two.
 //   - 404, 403 or 409 APPROVAL_*: the supplied approval is missing, does not
 //     match, is not ready, expired, consumed or not required.
+//   - 413 REVIEW_DATA_TOO_LARGE: the configured review-field snapshot exceeds
+//     its bound.
 //   - 500 EXECUTION_FAILED or EXECUTION_OUTCOME_UNKNOWN: execution failed, or
 //     its result could not be audited.
-//   - 503 SERVICE_UNAVAILABLE, AUDIT_UNAVAILABLE, EXECUTOR_UNAVAILABLE or
-//     APPROVAL_CAPACITY_REACHED: a required governance dependency or capacity
-//     is unavailable.
+//   - 503 SERVICE_UNAVAILABLE, OWNERSHIP_UNAVAILABLE, AUDIT_UNAVAILABLE,
+//     EXECUTOR_UNAVAILABLE or APPROVAL_CAPACITY_REACHED: a required governance
+//     dependency or capacity is unavailable.
 var errorSpecs = []errorSpec{
 	{CodeInternalError, http.StatusInternalServerError, "An internal error occurred."},
 	{CodeInvalidJSON, http.StatusBadRequest, "The request body is not valid JSON."},
@@ -105,6 +112,8 @@ var errorSpecs = []errorSpec{
 	{CodeReviewDataTooLarge, http.StatusRequestEntityTooLarge, "The reviewer-visible approval data is too large."},
 	{CodeAuditUnavailable, http.StatusServiceUnavailable, "The audit ledger is unavailable."},
 	{CodeExecutorUnavailable, http.StatusServiceUnavailable, "No executor is available for this tool."},
+	{CodeOwnershipDenied, http.StatusForbidden, "The resource is not accessible."},
+	{CodeOwnershipUnavailable, http.StatusServiceUnavailable, "Resource ownership verification is unavailable."},
 	{CodeExecutionFailed, http.StatusInternalServerError, "The tool execution failed."},
 	{CodeOutcomeUnknown, http.StatusInternalServerError, "The tool execution outcome is unknown."},
 	{CodeServiceUnavailable, http.StatusServiceUnavailable, "Governed tool execution is unavailable."},

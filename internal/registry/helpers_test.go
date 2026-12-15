@@ -48,6 +48,7 @@ func baseTool(name string) obj {
 		"executor":      "mock.test",
 		"review_fields": []any{"a"},
 		"audit_fields":  []any{"a"},
+		"resource":      obj{"mode": "none"},
 		"args_schema":   closedObject(obj{"a": obj{"type": "string"}}, "a"),
 	}
 }

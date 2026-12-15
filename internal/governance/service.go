@@ -10,6 +10,7 @@ import (
 	"github.com/MuhammadBilal561/sentinelapi/internal/audit"
 	"github.com/MuhammadBilal561/sentinelapi/internal/authn"
 	"github.com/MuhammadBilal561/sentinelapi/internal/executor"
+	"github.com/MuhammadBilal561/sentinelapi/internal/ownership"
 	"github.com/MuhammadBilal561/sentinelapi/internal/policy"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
 )
@@ -27,6 +28,7 @@ type Config struct {
 	Policy    *policy.Engine
 	Approvals *approval.Manager
 	Executors *executor.Registry
+	Ownership ownership.Provider
 	Audit     *audit.Ledger
 }
 
@@ -35,6 +37,7 @@ type Service struct {
 	policy    *policy.Engine
 	approvals *approval.Manager
 	executors *executor.Registry
+	ownership ownership.Provider
 	audit     *audit.Ledger
 }
 
@@ -85,6 +88,9 @@ func New(c Config) (*Service, error) {
 	if c.Executors == nil {
 		return nil, fmt.Errorf("%w: executor registry is required", ErrInvalidConfig)
 	}
+	if c.Ownership == nil {
+		return nil, fmt.Errorf("%w: ownership provider is required", ErrInvalidConfig)
+	}
 	if c.Audit == nil {
 		return nil, fmt.Errorf("%w: audit ledger is required", ErrInvalidConfig)
 	}
@@ -102,13 +108,14 @@ func New(c Config) (*Service, error) {
 		policy:    c.Policy,
 		approvals: c.Approvals,
 		executors: c.Executors,
+		ownership: c.Ownership,
 		audit:     c.Audit,
 	}, nil
 }
 
 func (s *Service) usable() bool {
 	return s != nil && s.registry != nil && s.policy != nil &&
-		s.approvals != nil && s.executors != nil && s.audit != nil
+		s.approvals != nil && s.executors != nil && s.ownership != nil && s.audit != nil
 }
 
 func (s *Service) Evaluate(req EvaluateRequest) (Evaluation, error) {
@@ -150,6 +157,14 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResul
 	if err := s.appendPolicyDecision(tool, req.Principal, fingerprint, decision, req.ApprovalID); err != nil {
 		return ExecuteResult{}, err
 	}
+	if decision.Outcome == policy.OutcomeAllow && req.ApprovalID != "" {
+		return ExecuteResult{}, failure(CodeApprovalNotRequired, nil)
+	}
+	if decision.Outcome != policy.OutcomeDeny {
+		if err := s.verifyOwnership(ctx, tool, decision, req, fingerprint); err != nil {
+			return ExecuteResult{}, err
+		}
+	}
 	outcome, err := outcomeOf(decision)
 	if err != nil {
 		return ExecuteResult{}, err
@@ -157,9 +172,6 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResul
 
 	switch decision.Outcome {
 	case policy.OutcomeAllow:
-		if req.ApprovalID != "" {
-			return ExecuteResult{}, failure(CodeApprovalNotRequired, nil)
-		}
 		return s.run(ctx, req, tool, fingerprint, "")
 	case policy.OutcomeDeny:
 		return ExecuteResult{}, failure(CodePolicyDenied, nil)
@@ -224,6 +236,77 @@ func (s *Service) decide(principal authn.Principal, toolName string, arguments m
 		Arguments: arguments,
 	})
 	return tool, decision, fingerprint, nil
+}
+
+func (s *Service) verifyOwnership(ctx context.Context, tool registry.ToolInfo, decision policy.Decision, req ExecuteRequest, fingerprint approval.ActionFingerprint) error {
+	binding := tool.Resource
+	if binding.Mode == registry.ResourceNone {
+		return nil
+	}
+	denied := func() error {
+		if err := s.appendOwnership(tool, req.Principal, fingerprint, req.ApprovalID, audit.EventOwnershipDenied, audit.ReasonOwnershipDenied); err != nil {
+			return err
+		}
+		return failure(CodeOwnershipDenied, nil)
+	}
+	unavailable := func() error {
+		if err := s.appendOwnership(tool, req.Principal, fingerprint, req.ApprovalID, audit.EventOwnershipUnavailable, audit.ReasonOwnershipUnavailable); err != nil {
+			return err
+		}
+		return failure(CodeOwnershipUnavailable, nil)
+	}
+
+	if binding.Mode != registry.ResourceOwned || s.ownership == nil || decision.TenantID == "" {
+		return unavailable()
+	}
+	if binding.TenantField != "" {
+		rawTenant, ok := req.Arguments[binding.TenantField]
+		tenant, ok := rawTenant.(string)
+		if !ok || tenant != decision.TenantID {
+			return denied()
+		}
+	}
+	rawResourceID, ok := req.Arguments[binding.IDField]
+	resourceID, ok := rawResourceID.(string)
+	if !ok || !ownership.ValidResourceType(binding.Type) || !ownership.ValidResourceID(resourceID) {
+		return denied()
+	}
+
+	owner, err := s.ownership.Owner(ctx, ownership.ResourceRef{Type: binding.Type, ID: resourceID})
+	if err != nil {
+		if errors.Is(err, ownership.ErrNotFound) {
+			return denied()
+		}
+		return unavailable()
+	}
+	if err := ctx.Err(); err != nil {
+		return unavailable()
+	}
+	if owner == "" {
+		return unavailable()
+	}
+	if owner != decision.TenantID {
+		return denied()
+	}
+	if err := s.appendOwnership(tool, req.Principal, fingerprint, req.ApprovalID, audit.EventOwnershipAllowed, audit.ReasonOwnershipAllowed); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) appendOwnership(tool registry.ToolInfo, principal authn.Principal, fingerprint approval.ActionFingerprint, approvalID string, eventType audit.EventType, reason audit.ReasonCode) error {
+	_, err := s.audit.Append(audit.Event{
+		Type:              eventType,
+		ApprovalID:        approvalID,
+		AgentID:           principal.AgentID(),
+		ToolName:          tool.Name,
+		ActionFingerprint: string(fingerprint),
+		ReasonCode:        reason,
+	})
+	if err != nil {
+		return failure(CodeAuditUnavailable, err)
+	}
+	return nil
 }
 
 func (s *Service) run(ctx context.Context, req ExecuteRequest, tool registry.ToolInfo, fingerprint approval.ActionFingerprint, approvalID string) (ExecuteResult, error) {

@@ -27,6 +27,8 @@ var errorStatuses = map[ErrorCode]int{
 	CodeReviewDataTooLarge:      http.StatusRequestEntityTooLarge,
 	CodeAuditUnavailable:        http.StatusServiceUnavailable,
 	CodeExecutorUnavailable:     http.StatusServiceUnavailable,
+	CodeOwnershipDenied:         http.StatusForbidden,
+	CodeOwnershipUnavailable:    http.StatusServiceUnavailable,
 	CodeExecutionFailed:         http.StatusInternalServerError,
 	CodeExecutionOutcomeUnknown: http.StatusInternalServerError,
 	CodeUnavailable:             http.StatusServiceUnavailable,
@@ -53,6 +55,8 @@ const (
 	CodeReviewDataTooLarge      ErrorCode = "REVIEW_DATA_TOO_LARGE"
 	CodeAuditUnavailable        ErrorCode = "AUDIT_UNAVAILABLE"
 	CodeExecutorUnavailable     ErrorCode = "EXECUTOR_UNAVAILABLE"
+	CodeOwnershipDenied         ErrorCode = "OWNERSHIP_DENIED"
+	CodeOwnershipUnavailable    ErrorCode = "OWNERSHIP_UNAVAILABLE"
 	CodeExecutionFailed         ErrorCode = "EXECUTION_FAILED"
 	CodeExecutionOutcomeUnknown ErrorCode = "EXECUTION_OUTCOME_UNKNOWN"
 	CodeUnavailable             ErrorCode = "SERVICE_UNAVAILABLE"

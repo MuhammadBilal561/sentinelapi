@@ -33,15 +33,18 @@ func TestLoadExampleRegistry(t *testing.T) {
 		"orders.lookup": {
 			Name: "orders.lookup", Version: 1, Risk: RiskRead, Executor: "mock.orders",
 			ReviewFields: []string{"order_id"}, AuditFields: []string{"tenant_id", "order_id"},
+			Resource: ResourceBinding{Mode: ResourceOwned, Type: "order", IDField: "order_id", TenantField: "tenant_id"},
 		},
 		"payments.refund": {
 			Name: "payments.refund", Version: 1, Risk: RiskWrite, Executor: "mock.payments",
 			ReviewFields: []string{"order_id", "amount_cents", "reason"},
 			AuditFields:  []string{"tenant_id", "order_id", "amount_cents"},
+			Resource:     ResourceBinding{Mode: ResourceOwned, Type: "order", IDField: "order_id", TenantField: "tenant_id"},
 		},
 		"accounts.close": {
 			Name: "accounts.close", Version: 1, Risk: RiskWrite, Executor: "mock.accounts",
 			ReviewFields: []string{"account_id", "reason"}, AuditFields: []string{"tenant_id", "account_id"},
+			Resource: ResourceBinding{Mode: ResourceOwned, Type: "account", IDField: "account_id", TenantField: "tenant_id"},
 		},
 	}
 	for name, w := range want {
@@ -219,7 +222,7 @@ func TestParseRejectsBadJSON(t *testing.T) {
 		{"two documents", `{"registry_version":1,"tools":[` + tool + `]}{}`, KindSyntax, "not valid JSON"},
 		{"duplicate top-level key", `{"registry_version":1,"registry_version":1,"tools":[` + tool + `]}`, KindSyntax, "duplicate"},
 		{"duplicate key inside a tool", `{"registry_version":1,"tools":[{"name":"a.b","name":"c.d"}]}`, KindSyntax, "duplicate"},
-		{"duplicate key inside a schema", `{"registry_version":1,"tools":[{"name":"a.b","version":1,"risk":"read","executor":"x","review_fields":[],"audit_fields":[],` +
+		{"duplicate key inside a schema", `{"registry_version":1,"tools":[{"name":"a.b","version":1,"risk":"read","executor":"x","review_fields":[],"audit_fields":[],"resource":{"mode":"none"},` +
 			`"args_schema":{"type":"object","type":"object"}}]}`, KindSyntax, "duplicate"},
 		{"invalid UTF-8", "{\"registry_version\":1,\"tools\":[],\"x\":\"\xff\"}", KindSyntax, "UTF-8"},
 		{"UTF-8 byte-order mark", "\xef\xbb\xbf" + `{"registry_version":1,"tools":[` + tool + `]}`, KindSyntax, "byte-order mark"},
@@ -329,7 +332,7 @@ func TestParseRegistryVersionMustBeExactlyOne(t *testing.T) {
 }
 
 func TestParseToolEntryStructure(t *testing.T) {
-	for _, field := range toolFields {
+	for _, field := range toolRequiredFields {
 		t.Run("missing "+field, func(t *testing.T) {
 			tl := baseTool("a.b")
 			delete(tl, field)

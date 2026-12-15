@@ -12,17 +12,18 @@ import (
 func TestGovernanceImportsStayWithinTheTrustedBoundary(t *testing.T) {
 	const module = "github.com/MuhammadBilal561/sentinelapi/internal/"
 	allowed := map[string]bool{
-		module + "approval": true,
-		module + "audit":    true,
-		module + "authn":    true,
-		module + "executor": true,
-		module + "policy":   true,
-		module + "registry": true,
-		"context":           true,
-		"errors":            true,
-		"fmt":               true,
-		"net/http":          true,
-		"time":              true,
+		module + "approval":  true,
+		module + "audit":     true,
+		module + "authn":     true,
+		module + "executor":  true,
+		module + "ownership": true,
+		module + "policy":    true,
+		module + "registry":  true,
+		"context":            true,
+		"errors":             true,
+		"fmt":                true,
+		"net/http":           true,
+		"time":               true,
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {

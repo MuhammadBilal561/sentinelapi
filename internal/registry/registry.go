@@ -27,6 +27,7 @@
 //	      "executor": "mock.orders",
 //	      "review_fields": ["order_id"],
 //	      "audit_fields": ["tenant_id", "order_id"],
+//	      "resource": { "mode": "owned", "type": "order", "id_field": "order_id", "tenant_field": "tenant_id" },
 //	      "args_schema": { ...JSON Schema Draft 2020-12... }
 //	    }
 //	  ]
@@ -128,6 +129,29 @@ const (
 	RiskWrite Risk = "write"
 )
 
+// ResourceMode is an explicit declaration of a tool's ownership intent.
+type ResourceMode string
+
+const (
+	// ResourceOwned means the tool operates on one tenant-owned resource.
+	ResourceOwned ResourceMode = "owned"
+	// ResourceNone means the tool explicitly has no tenant-owned resource.
+	ResourceNone ResourceMode = "none"
+)
+
+// ResourceBinding identifies the protected resource a tool operates on, or
+// explicitly declares that it has none. It is trusted registry metadata and is
+// never taken from a request.
+type ResourceBinding struct {
+	Mode        ResourceMode
+	Type        string
+	IDField     string
+	TenantField string
+}
+
+// Configured reports whether ownership verification applies.
+func (b ResourceBinding) Configured() bool { return b.Mode == ResourceOwned }
+
 // ToolInfo is the public, read-only description of a registered tool. It is a
 // copy: changing its slices does not affect the registry.
 type ToolInfo struct {
@@ -137,6 +161,7 @@ type ToolInfo struct {
 	Executor     string // metadata only; nothing in this package calls it
 	ReviewFields []string
 	AuditFields  []string
+	Resource     ResourceBinding
 }
 
 // Registry is an immutable set of tools with compiled argument schemas.

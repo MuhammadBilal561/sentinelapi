@@ -43,6 +43,9 @@ func TestEveryValidEventReasonCombination(t *testing.T) {
 		{"execution started", eventWith(EventExecutionStarted, ReasonExecutionStarted)},
 		{"execution succeeded", eventWith(EventExecutionSucceeded, ReasonExecutionSucceeded)},
 		{"execution failed", eventWith(EventExecutionFailed, ReasonExecutionFailed)},
+		{"ownership allowed", eventWith(EventOwnershipAllowed, ReasonOwnershipAllowed)},
+		{"ownership denied", eventWith(EventOwnershipDenied, ReasonOwnershipDenied)},
+		{"ownership unavailable", eventWith(EventOwnershipUnavailable, ReasonOwnershipUnavailable)},
 	}
 	for _, reason := range []ReasonCode{
 		ReasonEngineUnavailable, ReasonInvalidPrincipal, ReasonAgentNotConfigured,
@@ -70,6 +73,8 @@ func TestInvalidEventReasonCombinations(t *testing.T) {
 	executionStartedWithAllow := eventWith(EventExecutionStarted, ReasonAllowed)
 	executionSucceededWithStarted := eventWith(EventExecutionSucceeded, ReasonExecutionStarted)
 	executionFailedWithApproval := eventWith(EventExecutionFailed, ReasonApprovalRequired)
+	ownershipAllowedWithDenial := eventWith(EventOwnershipAllowed, ReasonOwnershipDenied)
+	ownershipDeniedWithAllow := eventWith(EventOwnershipDenied, ReasonAllowed)
 	approvalRequestedWithReason := validEvent("apr_0000000000000001")
 	approvalRequestedWithReason.ReasonCode = ReasonAllowed
 	cases := []struct {
@@ -82,6 +87,8 @@ func TestInvalidEventReasonCombinations(t *testing.T) {
 		{"execution started with allow", executionStartedWithAllow},
 		{"execution succeeded with started", executionSucceededWithStarted},
 		{"execution failed with approval", executionFailedWithApproval},
+		{"ownership allowed with denial", ownershipAllowedWithDenial},
+		{"ownership denied with allow", ownershipDeniedWithAllow},
 		{"approval event with reason", approvalRequestedWithReason},
 		{"policy missing reason", eventWith(EventPolicyAllowed, "")},
 		{"execution missing reason", eventWith(EventExecutionStarted, "")},

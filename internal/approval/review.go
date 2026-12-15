@@ -8,6 +8,9 @@ import (
 // MaxReviewDataBytes bounds one approval's snapshotted reviewer-visible data.
 const MaxReviewDataBytes = 16 << 10
 
+// snapshotReviewData copies only the registry's review fields. Review fields
+// are a disclosure allow-list: registry authors must never name credentials or
+// other secrets.
 func snapshotReviewData(tool registry.ToolInfo, arguments map[string]any) (map[string]any, error) {
 	if len(tool.ReviewFields) == 0 {
 		return nil, nil

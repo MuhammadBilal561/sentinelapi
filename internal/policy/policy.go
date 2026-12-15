@@ -92,6 +92,9 @@ func (r ReasonCode) String() string { return string(r) }
 type Decision struct {
 	Outcome Outcome
 	Reason  ReasonCode
+	// TenantID is the exact tenant that policy authorized. It is set only for
+	// ALLOW and REQUIRE_APPROVAL and is empty for DENY.
+	TenantID string
 }
 
 // Input is one policy evaluation request.
@@ -184,9 +187,9 @@ func (e *Engine) Evaluate(in Input) Decision {
 
 	switch in.Tool.Risk {
 	case registry.RiskRead:
-		return Decision{Outcome: OutcomeAllow, Reason: ReasonAllowed}
+		return Decision{Outcome: OutcomeAllow, Reason: ReasonAllowed, TenantID: tenant}
 	case registry.RiskWrite:
-		return Decision{Outcome: OutcomeRequireApproval, Reason: ReasonApprovalRequired}
+		return Decision{Outcome: OutcomeRequireApproval, Reason: ReasonApprovalRequired, TenantID: tenant}
 	default:
 		return Decision{Outcome: OutcomeDeny, Reason: ReasonUnsupportedRisk}
 	}

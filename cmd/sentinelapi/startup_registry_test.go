@@ -63,7 +63,7 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-const goodTool = `{"name":"a.good","version":1,"risk":"read","executor":"mock.a","review_fields":["x"],"audit_fields":["x"],
+const goodTool = `{"name":"a.good","version":1,"risk":"read","executor":"mock.a","review_fields":["x"],"audit_fields":["x"],"resource":{"mode":"none"},
  "args_schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,
  "properties":{"x":{"type":"string","maxLength":10}},"required":["x"]}}`
 
@@ -82,6 +82,7 @@ func mustFailStartup(t *testing.T, registryPath string) (stdout, stderr string, 
 		done <- run(context.Background(), envLookup(map[string]string{
 			"HTTP_ADDR": addr, "TOOL_REGISTRY_PATH": registryPath, "AGENT_CONFIG_PATH": agentsPath,
 			"POLICY_CONFIG_PATH": policyPath, "REVIEWER_CONFIG_PATH": validReviewersPath(t),
+			"RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
 		}), &out, &errOut)
 	}()
 	select {
@@ -156,17 +157,18 @@ func TestRegistryIsLoadedBeforeListeningAndReadiness(t *testing.T) {
 func TestStartupFailsAndNeverListensWithUnusableRegistry(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent.json")
 	cases := map[string]string{
-		"missing file":     missing,
-		"directory":        t.TempDir(),
-		"malformed JSON":   writeRegistry(t, `{"registry_version":1,"tools":[`),
-		"empty file":       writeRegistry(t, ``),
-		"duplicate key":    writeRegistry(t, `{"registry_version":1,"registry_version":1,"tools":[`+goodTool+`]}`),
-		"unknown field":    writeRegistry(t, `{"registry_version":1,"tools":[`+goodTool+`],"extra":1}`),
-		"no tools":         writeRegistry(t, registryWith()),
-		"open schema":      writeRegistry(t, registryWith(strings.Replace(goodTool, `"additionalProperties":false,`, ``, 1))),
-		"external $ref":    writeRegistry(t, registryWith(strings.Replace(goodTool, `{"type":"string","maxLength":10}`, `{"$ref":"https://example.com/x.json"}`, 1))),
-		"file $ref":        writeRegistry(t, registryWith(strings.Replace(goodTool, `{"type":"string","maxLength":10}`, `{"$ref":"file:///etc/passwd"}`, 1))),
-		"malformed schema": writeRegistry(t, registryWith(strings.Replace(goodTool, `"maxLength":10`, `"maxLength":"ten"`, 1))),
+		"missing file":             missing,
+		"directory":                t.TempDir(),
+		"malformed JSON":           writeRegistry(t, `{"registry_version":1,"tools":[`),
+		"empty file":               writeRegistry(t, ``),
+		"duplicate key":            writeRegistry(t, `{"registry_version":1,"registry_version":1,"tools":[`+goodTool+`]}`),
+		"unknown field":            writeRegistry(t, `{"registry_version":1,"tools":[`+goodTool+`],"extra":1}`),
+		"no tools":                 writeRegistry(t, registryWith()),
+		"missing ownership intent": writeRegistry(t, registryWith(strings.Replace(goodTool, `"resource":{"mode":"none"},`, ``, 1))),
+		"open schema":              writeRegistry(t, registryWith(strings.Replace(goodTool, `"additionalProperties":false,`, ``, 1))),
+		"external $ref":            writeRegistry(t, registryWith(strings.Replace(goodTool, `{"type":"string","maxLength":10}`, `{"$ref":"https://example.com/x.json"}`, 1))),
+		"file $ref":                writeRegistry(t, registryWith(strings.Replace(goodTool, `{"type":"string","maxLength":10}`, `{"$ref":"file:///etc/passwd"}`, 1))),
+		"malformed schema":         writeRegistry(t, registryWith(strings.Replace(goodTool, `"maxLength":10`, `"maxLength":"ten"`, 1))),
 	}
 	for name, path := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -212,7 +214,11 @@ func TestStartupErrorHasNoSecretsOrFileContents(t *testing.T) {
 
 func TestDefaultRegistryPathIsRelativeToWorkingDirectory(t *testing.T) {
 	addr := freeAddr(t)
-	env := map[string]string{"HTTP_ADDR": addr, "AGENT_CONFIG_PATH": validAgentsPath(t), "POLICY_CONFIG_PATH": validPolicyPath(t), "REVIEWER_CONFIG_PATH": validReviewersPath(t)}
+	env := map[string]string{
+		"HTTP_ADDR": addr, "AGENT_CONFIG_PATH": validAgentsPath(t),
+		"POLICY_CONFIG_PATH": validPolicyPath(t), "REVIEWER_CONFIG_PATH": validReviewersPath(t),
+		"RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
+	}
 
 	// From a directory without the example file, the default path fails closed.
 	t.Chdir(t.TempDir())
@@ -245,6 +251,7 @@ func TestInvalidRegistryPathValueIsAConfigurationError(t *testing.T) {
 	code := run(context.Background(), envLookup(map[string]string{
 		"HTTP_ADDR": "127.0.0.1:0", "TOOL_REGISTRY_PATH": "tools\x00.json", "AGENT_CONFIG_PATH": validAgentsPath(t),
 		"POLICY_CONFIG_PATH": validPolicyPath(t), "REVIEWER_CONFIG_PATH": validReviewersPath(t),
+		"RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
 	}), &out, &errOut)
 	if code != exitConfig || !strings.Contains(errOut.String(), "TOOL_REGISTRY_PATH") || out.String() != "" {
 		t.Fatalf("code=%d stderr=%q stdout=%q", code, errOut.String(), out.String())

@@ -16,11 +16,11 @@ func FuzzParseRegistry(f *testing.F) {
 		f.Add(data)
 	}
 	f.Add([]byte(`{"registry_version":1,"tools":[]}`))
-	f.Add([]byte(`{"registry_version":1,"tools":[{"name":"a.b","version":1,"risk":"read","executor":"x","review_fields":[],"audit_fields":[],` +
+	f.Add([]byte(`{"registry_version":1,"tools":[{"name":"a.b","version":1,"risk":"read","executor":"x","review_fields":[],"audit_fields":[],"resource":{"mode":"none"},` +
 		`"args_schema":{"type":"object","additionalProperties":false}}]}`))
-	f.Add([]byte(`{"registry_version":1,"tools":[{"name":"a.b","version":1,"risk":"read","executor":"x","review_fields":[],"audit_fields":[],` +
+	f.Add([]byte(`{"registry_version":1,"tools":[{"name":"a.b","version":1,"risk":"read","executor":"x","review_fields":[],"audit_fields":[],"resource":{"mode":"none"},` +
 		`"args_schema":{"type":"object","additionalProperties":false,"properties":{"p":{"$ref":"https://example.com/x"}}}}]}`))
-	f.Add([]byte(`{"registry_version":1,"tools":[{"name":"a.b","version":1,"risk":"read","executor":"x","review_fields":[],"audit_fields":[],` +
+	f.Add([]byte(`{"registry_version":1,"tools":[{"name":"a.b","version":1,"risk":"read","executor":"x","review_fields":[],"audit_fields":[],"resource":{"mode":"none"},` +
 		`"args_schema":{"type":"object","additionalProperties":false,"maximum":1e999999999}}]}`))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
