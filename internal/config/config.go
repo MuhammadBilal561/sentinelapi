@@ -18,17 +18,18 @@ import (
 
 // Environment variable names.
 const (
-	EnvHTTPAddr           = "HTTP_ADDR"
-	EnvLogLevel           = "LOG_LEVEL"
-	EnvReadHeaderTimeout  = "HTTP_READ_HEADER_TIMEOUT"
-	EnvReadTimeout        = "HTTP_READ_TIMEOUT"
-	EnvWriteTimeout       = "HTTP_WRITE_TIMEOUT"
-	EnvIdleTimeout        = "HTTP_IDLE_TIMEOUT"
-	EnvShutdownTimeout    = "SHUTDOWN_TIMEOUT"
-	EnvToolRegistryPath   = "TOOL_REGISTRY_PATH"
-	EnvAgentConfigPath    = "AGENT_CONFIG_PATH"
-	EnvPolicyConfigPath   = "POLICY_CONFIG_PATH"
-	EnvReviewerConfigPath = "REVIEWER_CONFIG_PATH"
+	EnvHTTPAddr              = "HTTP_ADDR"
+	EnvLogLevel              = "LOG_LEVEL"
+	EnvReadHeaderTimeout     = "HTTP_READ_HEADER_TIMEOUT"
+	EnvReadTimeout           = "HTTP_READ_TIMEOUT"
+	EnvWriteTimeout          = "HTTP_WRITE_TIMEOUT"
+	EnvIdleTimeout           = "HTTP_IDLE_TIMEOUT"
+	EnvShutdownTimeout       = "SHUTDOWN_TIMEOUT"
+	EnvToolRegistryPath      = "TOOL_REGISTRY_PATH"
+	EnvAgentConfigPath       = "AGENT_CONFIG_PATH"
+	EnvPolicyConfigPath      = "POLICY_CONFIG_PATH"
+	EnvReviewerConfigPath    = "REVIEWER_CONFIG_PATH"
+	EnvResourceOwnershipPath = "RESOURCE_OWNERSHIP_PATH"
 )
 
 // DefaultToolRegistryPath is where the tool registry is read from when
@@ -66,6 +67,10 @@ type Config struct {
 	// ReviewerConfigPath is the reviewer credential and scope configuration
 	// file loaded at startup. It has no default and must be set.
 	ReviewerConfigPath string
+
+	// ResourceOwnershipPath is the trusted resource-to-tenant mapping loaded
+	// at startup. It has no default and must be set.
+	ResourceOwnershipPath string
 }
 
 // LookupFunc looks up an environment variable, like os.LookupEnv.
@@ -142,6 +147,14 @@ func Load(lookup LookupFunc) (Config, error) {
 		errs = append(errs, fmt.Errorf("invalid %s %q: %w", EnvReviewerConfigPath, truncate(v, 200), err))
 	} else {
 		cfg.ReviewerConfigPath = v
+	}
+
+	if v, ok := value(lookup, EnvResourceOwnershipPath); !ok {
+		errs = append(errs, fmt.Errorf("%s is required: set it to the path of the resource ownership configuration file (see README)", EnvResourceOwnershipPath))
+	} else if err := validatePath(v); err != nil {
+		errs = append(errs, fmt.Errorf("invalid %s %q: %w", EnvResourceOwnershipPath, truncate(v, 200), err))
+	} else {
+		cfg.ResourceOwnershipPath = v
 	}
 
 	durations := []struct {

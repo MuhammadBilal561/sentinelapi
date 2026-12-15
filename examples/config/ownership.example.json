@@ -1,0 +1,8 @@
+{
+  "ownership_version": 1,
+  "resources": [
+    { "resource_type": "order", "resource_id": "ord_1001", "tenant_id": "t_demo" },
+    { "resource_type": "order", "resource_id": "ord_1042", "tenant_id": "t_demo" },
+    { "resource_type": "account", "resource_id": "acct_1001", "tenant_id": "t_demo" }
+  ]
+}

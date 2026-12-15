@@ -67,7 +67,7 @@ func testRegistry() *registry.Registry {
 		}
 		for _, name := range []string{"a", "a.b"} {
 			doc.Tools = append(doc.Tools, json.RawMessage(fmt.Sprintf(
-				`{"name":%q,"version":1,"risk":"read","executor":"test.sink","review_fields":[],"audit_fields":[],"args_schema":%s}`,
+				`{"name":%q,"version":1,"risk":"read","executor":"test.sink","review_fields":[],"audit_fields":[],"resource":{"mode":"none"},"args_schema":%s}`,
 				name, kitchenSinkSchema)))
 		}
 		merged, err := json.Marshal(doc)

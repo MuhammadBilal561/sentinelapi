@@ -7,12 +7,12 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/MuhammadBilal561/sentinelapi/internal/approval"
 	"github.com/MuhammadBilal561/sentinelapi/internal/audit"
 	"github.com/MuhammadBilal561/sentinelapi/internal/authn"
 	"github.com/MuhammadBilal561/sentinelapi/internal/executor"
+	"github.com/MuhammadBilal561/sentinelapi/internal/ownership"
 	"github.com/MuhammadBilal561/sentinelapi/internal/policy"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
 )
@@ -87,9 +87,30 @@ func testApprovals(t *testing.T, ledger *audit.Ledger, capacity int) *approval.M
 	return manager
 }
 
+func testOwnership(t *testing.T) ownership.Provider {
+	t.Helper()
+	provider, err := ownership.NewStaticProvider([]ownership.Entry{
+		{ResourceType: "order", ResourceID: "ord_1", TenantID: "t_acme"},
+		{ResourceType: "order", ResourceID: "ord_1001", TenantID: "t_acme"},
+		{ResourceType: "order", ResourceID: "ord_1042", TenantID: "t_acme"},
+		{ResourceType: "order", ResourceID: "ord_owned", TenantID: "t_acme"},
+		{ResourceType: "order", ResourceID: "ord_dual", TenantID: "t_acme"},
+		{ResourceType: "account", ResourceID: "acct_1", TenantID: "t_acme"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return provider
+}
+
 func testService(t *testing.T, reg *registry.Registry, pol *policy.Engine, execs *executor.Registry, ledger *audit.Ledger, approvals *approval.Manager) *Service {
 	t.Helper()
-	svc, err := New(Config{Registry: reg, Policy: pol, Approvals: approvals, Executors: execs, Audit: ledger})
+	return testServiceWithOwnership(t, reg, pol, execs, ledger, approvals, testOwnership(t))
+}
+
+func testServiceWithOwnership(t *testing.T, reg *registry.Registry, pol *policy.Engine, execs *executor.Registry, ledger *audit.Ledger, approvals *approval.Manager, owner ownership.Provider) *Service {
+	t.Helper()
+	svc, err := New(Config{Registry: reg, Policy: pol, Approvals: approvals, Executors: execs, Ownership: owner, Audit: ledger})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,12 +157,14 @@ func TestNewValidatesDependenciesAndExecutors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	own := testOwnership(t)
 	for name, cfg := range map[string]Config{
-		"no registry":  {Policy: pol, Approvals: approvals, Executors: execs, Audit: ledger},
-		"no policy":    {Registry: reg, Approvals: approvals, Executors: execs, Audit: ledger},
-		"no approvals": {Registry: reg, Policy: pol, Executors: execs, Audit: ledger},
-		"no executors": {Registry: reg, Policy: pol, Approvals: approvals, Audit: ledger},
-		"no audit":     {Registry: reg, Policy: pol, Approvals: approvals, Executors: execs},
+		"no registry":  {Policy: pol, Approvals: approvals, Executors: execs, Ownership: own, Audit: ledger},
+		"no policy":    {Registry: reg, Approvals: approvals, Executors: execs, Ownership: own, Audit: ledger},
+		"no approvals": {Registry: reg, Policy: pol, Executors: execs, Ownership: own, Audit: ledger},
+		"no executors": {Registry: reg, Policy: pol, Approvals: approvals, Ownership: own, Audit: ledger},
+		"no ownership": {Registry: reg, Policy: pol, Approvals: approvals, Executors: execs, Audit: ledger},
+		"no audit":     {Registry: reg, Policy: pol, Approvals: approvals, Executors: execs, Ownership: own},
 	} {
 		if _, err := New(cfg); !errors.Is(err, ErrInvalidConfig) {
 			t.Errorf("%s: error = %v, want ErrInvalidConfig", name, err)
@@ -151,10 +174,10 @@ func TestNewValidatesDependenciesAndExecutors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(Config{Registry: reg, Policy: pol, Approvals: approvals, Executors: emptyExecs, Audit: ledger}); !errors.Is(err, ErrUnknownExecutor) {
+	if _, err := New(Config{Registry: reg, Policy: pol, Approvals: approvals, Executors: emptyExecs, Ownership: own, Audit: ledger}); !errors.Is(err, ErrUnknownExecutor) {
 		t.Fatalf("empty executor registry error = %v, want ErrUnknownExecutor", err)
 	}
-	if _, err := New(Config{Registry: reg, Policy: pol, Approvals: approvals, Executors: execs, Audit: ledger}); err != nil {
+	if _, err := New(Config{Registry: reg, Policy: pol, Approvals: approvals, Executors: execs, Ownership: own, Audit: ledger}); err != nil {
 		t.Fatalf("valid config: %v", err)
 	}
 }
@@ -338,7 +361,7 @@ func TestApprovalForAnAllowedCallIsRejected(t *testing.T) {
 func TestExecuteArgumentsAreDeepCopied(t *testing.T) {
 	const doc = `{"registry_version":1,"tools":[{
 		"name":"test.mutate","version":1,"risk":"read","executor":"test.mutate",
-		"review_fields":[],"audit_fields":[],
+		"review_fields":[],"audit_fields":[],"resource":{"mode":"none"},
 		"args_schema":{"type":"object","additionalProperties":false,
 			"properties":{
 				"tenant_id":{"type":"string"},
@@ -380,7 +403,7 @@ func TestExecuteArgumentsAreDeepCopied(t *testing.T) {
 func TestExecutionFailuresAreClassified(t *testing.T) {
 	const doc = `{"registry_version":1,"tools":[{
 		"name":"test.fail","version":1,"risk":"read","executor":"test.fail",
-		"review_fields":[],"audit_fields":[],
+		"review_fields":[],"audit_fields":[],"resource":{"mode":"none"},
 		"args_schema":{"type":"object","additionalProperties":false,
 			"properties":{"tenant_id":{"type":"string"}},"required":["tenant_id"]}}]}`
 	reg, err := registry.Parse([]byte(doc))
@@ -424,7 +447,7 @@ func TestAuditFailuresAreFailClosed(t *testing.T) {
 		t.Fatalf("pre-execution audit failure = %v, want AUDIT_UNAVAILABLE", err)
 	}
 
-	ledger = testLedger(t, 2)
+	ledger = testLedger(t, 3)
 	svc = testService(t, reg, pol, execs, ledger, testApprovals(t, ledger, 10))
 	_, err = svc.Execute(context.Background(), ExecuteRequest{Principal: principal, ToolName: "orders.lookup", Arguments: args})
 	if code, ok := CodeOf(err); !ok || code != CodeExecutionOutcomeUnknown {
@@ -467,5 +490,3 @@ type failingExecutor struct{}
 func (failingExecutor) Execute(ctx context.Context, in executor.Input) (executor.Result, error) {
 	return executor.Result{}, executor.ErrInternal
 }
-
-var _ = time.Second

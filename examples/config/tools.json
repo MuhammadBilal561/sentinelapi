@@ -8,6 +8,7 @@
       "executor": "mock.orders",
       "review_fields": ["order_id"],
       "audit_fields": ["tenant_id", "order_id"],
+      "resource": { "mode": "owned", "type": "order", "id_field": "order_id", "tenant_field": "tenant_id" },
       "args_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "Look up one order. Both arguments are required; no others are accepted.",
@@ -39,6 +40,7 @@
       "executor": "mock.payments",
       "review_fields": ["order_id", "amount_cents", "reason"],
       "audit_fields": ["tenant_id", "order_id", "amount_cents"],
+      "resource": { "mode": "owned", "type": "order", "id_field": "order_id", "tenant_field": "tenant_id" },
       "args_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "Refund part or all of one order. All four arguments are required; no others are accepted.",
@@ -81,6 +83,7 @@
       "executor": "mock.accounts",
       "review_fields": ["account_id", "reason"],
       "audit_fields": ["tenant_id", "account_id"],
+      "resource": { "mode": "owned", "type": "account", "id_field": "account_id", "tenant_field": "tenant_id" },
       "args_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "Close one customer account. All three arguments are required; no others are accepted. Registered in M2 although no agent may be authorized to call it until M3.",

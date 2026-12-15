@@ -27,6 +27,7 @@ import (
 	"github.com/MuhammadBilal561/sentinelapi/internal/config"
 	"github.com/MuhammadBilal561/sentinelapi/internal/executor"
 	"github.com/MuhammadBilal561/sentinelapi/internal/governance"
+	"github.com/MuhammadBilal561/sentinelapi/internal/ownership"
 	"github.com/MuhammadBilal561/sentinelapi/internal/policy"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
 	"github.com/MuhammadBilal561/sentinelapi/internal/reviewers"
@@ -106,6 +107,14 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 	logger.Info("reviewer configuration loaded", "path", cfg.ReviewerConfigPath,
 		"reviewers", reviewerDir.Reviewers(), "keys", reviewerDir.Keys())
 
+	resourceOwnership, err := ownership.Load(cfg.ResourceOwnershipPath)
+	if err != nil {
+		logger.Error("cannot load resource ownership configuration", "path", cfg.ResourceOwnershipPath, "error", err.Error())
+		return exitConfig
+	}
+	logger.Info("resource ownership configuration loaded", "path", cfg.ResourceOwnershipPath,
+		"resources", resourceOwnership.Len())
+
 	executors, err := executor.NewMockRegistry()
 	if err != nil {
 		logger.Error("cannot configure tool executors", "error", err.Error())
@@ -127,6 +136,7 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 		Policy:    pol,
 		Approvals: approvals,
 		Executors: executors,
+		Ownership: resourceOwnership,
 		Audit:     ledger,
 	})
 	if err != nil {

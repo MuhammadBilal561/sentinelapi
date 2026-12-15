@@ -248,7 +248,7 @@ func TestEvaluateIsDeterministic(t *testing.T) {
 	e := testEngine(t)
 	reader := principalFor(t, "reader_bot", 1)
 	in := Input{Principal: reader, Tool: readTool(), Arguments: map[string]any{"tenant_id": "t_demo"}}
-	want := Decision{Outcome: OutcomeAllow, Reason: ReasonAllowed}
+	want := Decision{Outcome: OutcomeAllow, Reason: ReasonAllowed, TenantID: "t_demo"}
 	for i := 0; i < 1000; i++ {
 		if got := e.Evaluate(in); got != want {
 			t.Fatalf("evaluation %d = %+v, want %+v", i, got, want)
@@ -267,11 +267,11 @@ func TestEvaluateIsConcurrentSafe(t *testing.T) {
 	}{
 		{
 			input: Input{Principal: reader, Tool: readTool(), Arguments: map[string]any{"tenant_id": "t_demo"}},
-			want:  Decision{Outcome: OutcomeAllow, Reason: ReasonAllowed},
+			want:  Decision{Outcome: OutcomeAllow, Reason: ReasonAllowed, TenantID: "t_demo"},
 		},
 		{
 			input: Input{Principal: support, Tool: writeTool(), Arguments: map[string]any{"tenant_id": "t_other"}},
-			want:  Decision{Outcome: OutcomeRequireApproval, Reason: ReasonApprovalRequired},
+			want:  Decision{Outcome: OutcomeRequireApproval, Reason: ReasonApprovalRequired, TenantID: "t_other"},
 		},
 		{
 			input: Input{Principal: reader, Tool: writeTool(), Arguments: map[string]any{"tenant_id": "t_other"}},

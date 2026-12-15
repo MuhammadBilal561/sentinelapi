@@ -32,6 +32,15 @@ const (
 	EventExecutionSucceeded EventType = "execution.succeeded"
 	// EventExecutionFailed records a tool execution that returned an error.
 	EventExecutionFailed EventType = "execution.failed"
+	// EventOwnershipAllowed records that resource ownership matched the
+	// policy-authorized tenant.
+	EventOwnershipAllowed EventType = "ownership.allowed"
+	// EventOwnershipDenied records a missing resource, ownership mismatch or
+	// invalid trusted resource reference.
+	EventOwnershipDenied EventType = "ownership.denied"
+	// EventOwnershipUnavailable records an ownership provider failure or an
+	// indeterminate answer.
+	EventOwnershipUnavailable EventType = "ownership.unavailable"
 )
 
 // String returns the stable event name.
@@ -42,7 +51,8 @@ func (t EventType) valid() bool {
 	case EventApprovalRequested, EventApprovalApproved, EventApprovalRejected,
 		EventApprovalExpired, EventApprovalConsumed,
 		EventPolicyAllowed, EventPolicyApprovalRequired, EventPolicyDenied,
-		EventExecutionStarted, EventExecutionSucceeded, EventExecutionFailed:
+		EventExecutionStarted, EventExecutionSucceeded, EventExecutionFailed,
+		EventOwnershipAllowed, EventOwnershipDenied, EventOwnershipUnavailable:
 		return true
 	}
 	return false
@@ -57,9 +67,9 @@ func (t EventType) approvalEvent() bool {
 	return false
 }
 
-// ReasonCode is a fixed, non-sensitive reason recorded with policy and
-// execution events. It mirrors the policy package's stable reason codes without
-// importing it.
+// ReasonCode is a fixed, non-sensitive reason recorded with policy, ownership
+// and execution events. It mirrors their stable reason codes without importing
+// those packages.
 type ReasonCode string
 
 const (
@@ -80,6 +90,11 @@ const (
 	ReasonExecutionStarted   ReasonCode = "EXECUTION_STARTED"
 	ReasonExecutionSucceeded ReasonCode = "EXECUTION_SUCCEEDED"
 	ReasonExecutionFailed    ReasonCode = "EXECUTION_FAILED"
+
+	// Ownership reasons.
+	ReasonOwnershipAllowed     ReasonCode = "OWNERSHIP_ALLOWED"
+	ReasonOwnershipDenied      ReasonCode = "OWNERSHIP_DENIED"
+	ReasonOwnershipUnavailable ReasonCode = "OWNERSHIP_UNAVAILABLE"
 )
 
 // String returns the stable reason-code name.
@@ -107,6 +122,12 @@ func (r ReasonCode) validFor(t EventType) bool {
 		return r == ReasonExecutionSucceeded
 	case EventExecutionFailed:
 		return r == ReasonExecutionFailed
+	case EventOwnershipAllowed:
+		return r == ReasonOwnershipAllowed
+	case EventOwnershipDenied:
+		return r == ReasonOwnershipDenied
+	case EventOwnershipUnavailable:
+		return r == ReasonOwnershipUnavailable
 	}
 	return false
 }
@@ -125,10 +146,11 @@ type Event struct {
 }
 
 // Validate checks that ev has the required metadata for its type. Approval
-// events require an approval ID and no reason code. Policy and execution
-// events require a fixed reason code; an approval ID is optional because a
-// policy decision can precede approval creation and a read execution has no
-// approval. ReviewerID must be present only for approved and rejected events.
+// events require an approval ID and no reason code. Policy, ownership and
+// execution events require the fixed reason code compatible with their event
+// type; an approval ID is optional because a policy or ownership decision can
+// precede approval creation and a read execution has no approval. ReviewerID
+// must be present only for approved and rejected events.
 func (e Event) Validate() error {
 	if !e.Type.valid() {
 		return fmt.Errorf("%w: event type", ErrInvalidEvent)

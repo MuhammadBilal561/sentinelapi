@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/MuhammadBilal561/sentinelapi/internal/canonical"
 )
@@ -23,14 +24,22 @@ const (
 	fieldReviewFields = "review_fields"
 	fieldAuditFields  = "audit_fields"
 	fieldArgsSchema   = "args_schema"
+	fieldResource     = "resource"
+
+	fieldResourceMode        = "mode"
+	fieldResourceType        = "type"
+	fieldResourceIDField     = "id_field"
+	fieldResourceTenantField = "tenant_field"
 )
 
-// toolFields lists the fields every tool entry must have, in the order they
-// are checked. No other field is accepted.
-var toolFields = []string{
+// toolRequiredFields lists the fields every tool entry must have, in the order
+// they are checked.
+var toolRequiredFields = []string{
 	fieldName, fieldVersion, fieldRisk, fieldExecutor,
-	fieldReviewFields, fieldAuditFields, fieldArgsSchema,
+	fieldReviewFields, fieldAuditFields, fieldResource, fieldArgsSchema,
 }
+var toolAllowedFields = toolRequiredFields
+var resourceAllowedFields = []string{fieldResourceMode, fieldResourceType, fieldResourceIDField, fieldResourceTenantField}
 
 // parseLimits are the canonical parser limits for a registry file. The
 // nesting limit covers the three container levels above an args_schema (the
@@ -173,10 +182,10 @@ func parseTool(i int, raw any) (*parsedTool, *LoadError) {
 	if !ok {
 		return nil, loadErr(KindStructure, "", toolWhere(i, ""), "a tool entry must be a JSON object")
 	}
-	if le := rejectUnknown(obj, toolFields, toolWhere(i, "")); le != nil {
+	if le := rejectUnknown(obj, toolAllowedFields, toolWhere(i, "")); le != nil {
 		return nil, le
 	}
-	for _, f := range toolFields {
+	for _, f := range toolRequiredFields {
 		if _, present := obj[f]; !present {
 			return nil, loadErr(KindStructure, "", toolWhere(i, ""), fmt.Sprintf("missing required field %q", f))
 		}
@@ -230,12 +239,80 @@ func parseTool(i int, raw any) (*parsedTool, *LoadError) {
 	if pt.info.AuditFields, le = stringList(obj[fieldAuditFields], name, toolWhere(i, fieldAuditFields)); le != nil {
 		return nil, le
 	}
+	if raw, present := obj[fieldResource]; present {
+		pt.info.Resource, le = parseResourceBinding(i, name, raw)
+		if le != nil {
+			return nil, le
+		}
+	}
 
 	pt.schema = obj[fieldArgsSchema]
 	if _, ok := pt.schema.(map[string]any); !ok {
 		return nil, loadErr(KindStructure, name, toolWhere(i, fieldArgsSchema), "must be a JSON object")
 	}
 	return pt, nil
+}
+
+func parseResourceBinding(toolIndex int, toolName string, raw any) (ResourceBinding, *LoadError) {
+	var binding ResourceBinding
+	where := toolWhere(toolIndex, fieldResource)
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return binding, loadErr(KindStructure, toolName, where, "must be a JSON object")
+	}
+	if le := rejectUnknown(obj, resourceAllowedFields, where); le != nil {
+		return binding, le
+	}
+	rawMode, present := obj[fieldResourceMode]
+	if !present {
+		return binding, loadErr(KindStructure, toolName, where, `missing required field "mode"`)
+	}
+	mode, ok := rawMode.(string)
+	if !ok {
+		return binding, loadErr(KindStructure, toolName, where+"."+fieldResourceMode, "must be a string")
+	}
+	switch ResourceMode(mode) {
+	case ResourceNone:
+		binding.Mode = ResourceNone
+		for _, field := range []string{fieldResourceType, fieldResourceIDField, fieldResourceTenantField} {
+			if _, present := obj[field]; present {
+				return binding, loadErr(KindStructure, toolName, where+"."+field,
+					`is not allowed when "mode" is "none"`)
+			}
+		}
+		return binding, nil
+	case ResourceOwned:
+		binding.Mode = ResourceOwned
+	default:
+		return binding, loadErr(KindMetadata, toolName, where+"."+fieldResourceMode,
+			`must be "owned" or "none"`)
+	}
+	for _, field := range []string{fieldResourceType, fieldResourceIDField} {
+		if _, present := obj[field]; !present {
+			return binding, loadErr(KindStructure, toolName, where, fmt.Sprintf("missing required field %q", field))
+		}
+	}
+	resourceType, ok := obj[fieldResourceType].(string)
+	if !ok || !ValidToolName(resourceType) {
+		return binding, loadErr(KindMetadata, toolName, where+"."+fieldResourceType,
+			"must be a lowercase dot-separated resource type")
+	}
+	binding.Type = resourceType
+	idField, ok := obj[fieldResourceIDField].(string)
+	if !ok || idField == "" {
+		return binding, loadErr(KindMetadata, toolName, where+"."+fieldResourceIDField,
+			"must be a non-empty argument field name")
+	}
+	binding.IDField = idField
+	if rawTenant, present := obj[fieldResourceTenantField]; present {
+		tenantField, ok := rawTenant.(string)
+		if !ok || tenantField == "" {
+			return binding, loadErr(KindMetadata, toolName, where+"."+fieldResourceTenantField,
+				"must be a non-empty argument field name")
+		}
+		binding.TenantField = tenantField
+	}
+	return binding, nil
 }
 
 // buildTool applies the schema security rules, checks review_fields and
@@ -276,6 +353,29 @@ func buildTool(pt *parsedTool) (*tool, *LoadError) {
 			}
 		}
 	}
+	if pt.info.Resource.Configured() {
+		root := pt.schema.(map[string]any)
+		fields := []struct {
+			name  string
+			field string
+		}{
+			{fieldResourceIDField, pt.info.Resource.IDField},
+			{fieldResourceTenantField, pt.info.Resource.TenantField},
+		}
+		for _, f := range fields {
+			if f.field == "" {
+				continue
+			}
+			if _, ok := declared[f.field]; !ok {
+				return nil, loadErr(KindMetadata, name, toolWhere(pt.index, fieldResource+"."+f.name),
+					fmt.Sprintf("%s is not a top-level property declared in args_schema", quoteKey(f.field)))
+			}
+			if !schemaFieldIsString(root, f.field) {
+				return nil, loadErr(KindMetadata, name, toolWhere(pt.index, fieldResource+"."+f.name),
+					fmt.Sprintf("%s must have a string type", quoteKey(f.field)))
+			}
+		}
+	}
 
 	sch, err := compileSchema(name, pt.info.Version, pt.schema, refusingLoader{})
 	if err != nil {
@@ -285,6 +385,59 @@ func buildTool(pt *parsedTool) (*tool, *LoadError) {
 		}
 	}
 	return &tool{info: pt.info, schema: sch}, nil
+}
+
+func schemaFieldIsString(root map[string]any, field string) bool {
+	properties, _ := root["properties"].(map[string]any)
+	property, ok := properties[field]
+	if !ok {
+		return false
+	}
+	return schemaGuaranteesString(root, property, map[string]bool{})
+}
+
+// schemaGuaranteesString accepts only a direct string type or a local $ref
+// chain ending in one. Ambiguous combinators are refused rather than assumed.
+func schemaGuaranteesString(root map[string]any, schema any, seen map[string]bool) bool {
+	obj, ok := schema.(map[string]any)
+	if !ok {
+		return false
+	}
+	if typ, ok := obj["type"].(string); ok && typ == "string" {
+		return true
+	}
+	ref, ok := obj["$ref"].(string)
+	if !ok || seen[ref] {
+		return false
+	}
+	seen[ref] = true
+	target, ok := resolveLocalRef(root, ref)
+	if !ok {
+		return false
+	}
+	return schemaGuaranteesString(root, target, seen)
+}
+
+func resolveLocalRef(root any, ref string) (any, bool) {
+	if ref == "#" {
+		return root, true
+	}
+	if len(ref) < 3 || ref[:2] != "#/" {
+		return nil, false
+	}
+	current := root
+	for _, part := range strings.Split(ref[2:], "/") {
+		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
+		obj, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		current, ok = obj[part]
+		if !ok {
+			return nil, false
+		}
+	}
+	return current, true
 }
 
 // stringList checks that v is an array of unique, non-empty strings.

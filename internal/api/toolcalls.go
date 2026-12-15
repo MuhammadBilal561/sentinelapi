@@ -26,7 +26,7 @@ const MaxRequestBodyBytes = canonical.DefaultMaxInputBytes
 // the body, parses it strictly, validates the request envelope, authorizes the
 // agent for the named tool, looks the tool up, and validates the arguments
 // against the tool's JSON Schema. The Governor then applies policy and, for
-// execute, approval, audit and executor dispatch.
+// execute, resource ownership, approval, audit and executor dispatch.
 //
 // Authorization comes before the registry lookup and before argument
 // validation on purpose. An agent that may not use a tool is told 403 whether

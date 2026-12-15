@@ -168,6 +168,8 @@ func TestGovernanceErrorCodesAreMapped(t *testing.T) {
 		{governance.CodeReviewDataTooLarge, http.StatusRequestEntityTooLarge, CodeReviewDataTooLarge},
 		{governance.CodeAuditUnavailable, http.StatusServiceUnavailable, CodeAuditUnavailable},
 		{governance.CodeExecutorUnavailable, http.StatusServiceUnavailable, CodeExecutorUnavailable},
+		{governance.CodeOwnershipDenied, http.StatusForbidden, CodeOwnershipDenied},
+		{governance.CodeOwnershipUnavailable, http.StatusServiceUnavailable, CodeOwnershipUnavailable},
 		{governance.CodeExecutionFailed, http.StatusInternalServerError, CodeExecutionFailed},
 		{governance.CodeExecutionOutcomeUnknown, http.StatusInternalServerError, CodeOutcomeUnknown},
 		{governance.CodeUnavailable, http.StatusServiceUnavailable, CodeServiceUnavailable},
