@@ -107,13 +107,40 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 	logger.Info("reviewer configuration loaded", "path", cfg.ReviewerConfigPath,
 		"reviewers", reviewerDir.Reviewers(), "keys", reviewerDir.Keys())
 
-	resourceOwnership, err := ownership.Load(cfg.ResourceOwnershipPath)
-	if err != nil {
-		logger.Error("cannot load resource ownership configuration", "path", cfg.ResourceOwnershipPath, "error", err.Error())
+	var resourceOwnership ownership.Provider
+	var closeOwnership func() error
+	switch ownership.Backend(cfg.ResourceOwnershipBackend) {
+	case ownership.BackendStatic:
+		staticProvider, err := ownership.Load(cfg.ResourceOwnershipPath)
+		if err != nil {
+			logger.Error("cannot load resource ownership configuration", "path", cfg.ResourceOwnershipPath, "error", err.Error())
+			return exitConfig
+		}
+		resourceOwnership = staticProvider
+		logger.Info("resource ownership configuration loaded", "backend", "static",
+			"path", cfg.ResourceOwnershipPath, "resources", staticProvider.Len())
+	case ownership.BackendPostgres:
+		postgresProvider, err := ownership.OpenPostgres(ctx, ownership.PostgresConfig{
+			DatabaseURL: cfg.ResourceOwnershipDatabaseURL,
+		})
+		if err != nil {
+			logger.Error("cannot open resource ownership database", "error", err.Error())
+			return exitConfig
+		}
+		resourceOwnership = postgresProvider
+		closeOwnership = postgresProvider.Close
+		logger.Info("resource ownership database ready", "backend", "postgres")
+	default:
+		logger.Error("invalid resource ownership backend")
 		return exitConfig
 	}
-	logger.Info("resource ownership configuration loaded", "path", cfg.ResourceOwnershipPath,
-		"resources", resourceOwnership.Len())
+	if closeOwnership != nil {
+		defer func() {
+			if err := closeOwnership(); err != nil {
+				logger.Error("cannot close resource ownership database pool")
+			}
+		}()
+	}
 
 	executors, err := executor.NewMockRegistry()
 	if err != nil {

@@ -11,7 +11,24 @@ jobs:
   check:
     name: Format, vet, test, build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: sentinel
+          POSTGRES_PASSWORD: sentinel
+          POSTGRES_DB: sentinelapi_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sentinel -d sentinelapi_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SENTINELAPI_POSTGRES_TEST_ADMIN_DSN: 'postgres://sentinel:sentinel@127.0.0.1:5432/sentinelapi_test?sslmode=disable'
+      SENTINELAPI_POSTGRES_TEST_RUNTIME_DSN: 'postgres://sentinel_runtime:runtime-password@127.0.0.1:5432/sentinelapi_test?sslmode=disable'
     steps:
       - name: Check out code
         uses: actions/checkout@v7

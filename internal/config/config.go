@@ -18,18 +18,25 @@ import (
 
 // Environment variable names.
 const (
-	EnvHTTPAddr              = "HTTP_ADDR"
-	EnvLogLevel              = "LOG_LEVEL"
-	EnvReadHeaderTimeout     = "HTTP_READ_HEADER_TIMEOUT"
-	EnvReadTimeout           = "HTTP_READ_TIMEOUT"
-	EnvWriteTimeout          = "HTTP_WRITE_TIMEOUT"
-	EnvIdleTimeout           = "HTTP_IDLE_TIMEOUT"
-	EnvShutdownTimeout       = "SHUTDOWN_TIMEOUT"
-	EnvToolRegistryPath      = "TOOL_REGISTRY_PATH"
-	EnvAgentConfigPath       = "AGENT_CONFIG_PATH"
-	EnvPolicyConfigPath      = "POLICY_CONFIG_PATH"
-	EnvReviewerConfigPath    = "REVIEWER_CONFIG_PATH"
-	EnvResourceOwnershipPath = "RESOURCE_OWNERSHIP_PATH"
+	EnvHTTPAddr                     = "HTTP_ADDR"
+	EnvLogLevel                     = "LOG_LEVEL"
+	EnvReadHeaderTimeout            = "HTTP_READ_HEADER_TIMEOUT"
+	EnvReadTimeout                  = "HTTP_READ_TIMEOUT"
+	EnvWriteTimeout                 = "HTTP_WRITE_TIMEOUT"
+	EnvIdleTimeout                  = "HTTP_IDLE_TIMEOUT"
+	EnvShutdownTimeout              = "SHUTDOWN_TIMEOUT"
+	EnvToolRegistryPath             = "TOOL_REGISTRY_PATH"
+	EnvAgentConfigPath              = "AGENT_CONFIG_PATH"
+	EnvPolicyConfigPath             = "POLICY_CONFIG_PATH"
+	EnvReviewerConfigPath           = "REVIEWER_CONFIG_PATH"
+	EnvResourceOwnershipBackend     = "RESOURCE_OWNERSHIP_BACKEND"
+	EnvResourceOwnershipPath        = "RESOURCE_OWNERSHIP_PATH"
+	EnvResourceOwnershipDatabaseURL = "RESOURCE_OWNERSHIP_DATABASE_URL"
+)
+
+const (
+	OwnershipBackendStatic   = "static"
+	OwnershipBackendPostgres = "postgres"
 )
 
 // DefaultToolRegistryPath is where the tool registry is read from when
@@ -68,9 +75,17 @@ type Config struct {
 	// file loaded at startup. It has no default and must be set.
 	ReviewerConfigPath string
 
-	// ResourceOwnershipPath is the trusted resource-to-tenant mapping loaded
-	// at startup. It has no default and must be set.
+	// ResourceOwnershipBackend selects static or postgres ownership. It has no
+	// default.
+	ResourceOwnershipBackend string
+
+	// ResourceOwnershipPath is the static resource-to-tenant mapping. It is
+	// required only for the static backend.
 	ResourceOwnershipPath string
+
+	// ResourceOwnershipDatabaseURL is the PostgreSQL connection URL. It is
+	// required only for the postgres backend and is never logged.
+	ResourceOwnershipDatabaseURL string
 }
 
 // LookupFunc looks up an environment variable, like os.LookupEnv.
@@ -149,12 +164,42 @@ func Load(lookup LookupFunc) (Config, error) {
 		cfg.ReviewerConfigPath = v
 	}
 
-	if v, ok := value(lookup, EnvResourceOwnershipPath); !ok {
-		errs = append(errs, fmt.Errorf("%s is required: set it to the path of the resource ownership configuration file (see README)", EnvResourceOwnershipPath))
-	} else if err := validatePath(v); err != nil {
-		errs = append(errs, fmt.Errorf("invalid %s %q: %w", EnvResourceOwnershipPath, truncate(v, 200), err))
+	backend, backendSet := value(lookup, EnvResourceOwnershipBackend)
+	if !backendSet {
+		errs = append(errs, fmt.Errorf("%s is required: set it to %q or %q", EnvResourceOwnershipBackend, OwnershipBackendStatic, OwnershipBackendPostgres))
 	} else {
-		cfg.ResourceOwnershipPath = v
+		switch backend {
+		case OwnershipBackendStatic, OwnershipBackendPostgres:
+			cfg.ResourceOwnershipBackend = backend
+		default:
+			errs = append(errs, fmt.Errorf("%s must be %q or %q", EnvResourceOwnershipBackend, OwnershipBackendStatic, OwnershipBackendPostgres))
+		}
+	}
+	ownershipPath, ownershipPathSet := value(lookup, EnvResourceOwnershipPath)
+	ownershipURL, ownershipURLSet := value(lookup, EnvResourceOwnershipDatabaseURL)
+	switch backend {
+	case OwnershipBackendStatic:
+		if !ownershipPathSet {
+			errs = append(errs, fmt.Errorf("%s is required for the static ownership backend", EnvResourceOwnershipPath))
+		} else if err := validatePath(ownershipPath); err != nil {
+			errs = append(errs, fmt.Errorf("invalid %s %q: %w", EnvResourceOwnershipPath, truncate(ownershipPath, 200), err))
+		} else {
+			cfg.ResourceOwnershipPath = ownershipPath
+		}
+		if ownershipURLSet {
+			errs = append(errs, fmt.Errorf("%s must not be set when %s=%q", EnvResourceOwnershipDatabaseURL, EnvResourceOwnershipBackend, OwnershipBackendStatic))
+		}
+	case OwnershipBackendPostgres:
+		if !ownershipURLSet {
+			errs = append(errs, fmt.Errorf("%s is required for the postgres ownership backend", EnvResourceOwnershipDatabaseURL))
+		} else if err := validateOpaqueValue(ownershipURL); err != nil {
+			errs = append(errs, fmt.Errorf("invalid %s: %w", EnvResourceOwnershipDatabaseURL, err))
+		} else {
+			cfg.ResourceOwnershipDatabaseURL = ownershipURL
+		}
+		if ownershipPathSet {
+			errs = append(errs, fmt.Errorf("%s must not be set when %s=%q", EnvResourceOwnershipPath, EnvResourceOwnershipBackend, OwnershipBackendPostgres))
+		}
 	}
 
 	durations := []struct {
@@ -205,6 +250,18 @@ func validatePath(v string) error {
 	}
 	if strings.ContainsRune(v, 0) {
 		return errors.New("must not contain a NUL character")
+	}
+	return nil
+}
+
+func validateOpaqueValue(v string) error {
+	if len(v) > maxPathLen {
+		return fmt.Errorf("must be at most %d bytes long", maxPathLen)
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] <= ' ' || v[i] == 0x7f {
+			return errors.New("must not contain whitespace or control characters")
+		}
 	}
 	return nil
 }

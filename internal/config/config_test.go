@@ -19,10 +19,11 @@ const (
 
 func lookupFrom(env map[string]string) LookupFunc {
 	withAgents := map[string]string{
-		EnvAgentConfigPath:       testAgentConfigPath,
-		EnvPolicyConfigPath:      testPolicyConfigPath,
-		EnvReviewerConfigPath:    testReviewerConfigPath,
-		EnvResourceOwnershipPath: testOwnershipConfigPath,
+		EnvAgentConfigPath:          testAgentConfigPath,
+		EnvPolicyConfigPath:         testPolicyConfigPath,
+		EnvReviewerConfigPath:       testReviewerConfigPath,
+		EnvResourceOwnershipBackend: OwnershipBackendStatic,
+		EnvResourceOwnershipPath:    testOwnershipConfigPath,
 	}
 	for k, v := range env {
 		withAgents[k] = v
@@ -44,18 +45,19 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 	want := Config{
-		HTTPAddr:              "127.0.0.1:8080",
-		LogLevel:              slog.LevelInfo,
-		ReadHeaderTimeout:     5 * time.Second,
-		ReadTimeout:           10 * time.Second,
-		WriteTimeout:          15 * time.Second,
-		IdleTimeout:           60 * time.Second,
-		ShutdownTimeout:       10 * time.Second,
-		ToolRegistryPath:      "examples/config/tools.json",
-		AgentConfigPath:       testAgentConfigPath,
-		PolicyConfigPath:      testPolicyConfigPath,
-		ReviewerConfigPath:    testReviewerConfigPath,
-		ResourceOwnershipPath: testOwnershipConfigPath,
+		HTTPAddr:                 "127.0.0.1:8080",
+		LogLevel:                 slog.LevelInfo,
+		ReadHeaderTimeout:        5 * time.Second,
+		ReadTimeout:              10 * time.Second,
+		WriteTimeout:             15 * time.Second,
+		IdleTimeout:              60 * time.Second,
+		ShutdownTimeout:          10 * time.Second,
+		ToolRegistryPath:         "examples/config/tools.json",
+		AgentConfigPath:          testAgentConfigPath,
+		PolicyConfigPath:         testPolicyConfigPath,
+		ReviewerConfigPath:       testReviewerConfigPath,
+		ResourceOwnershipBackend: OwnershipBackendStatic,
+		ResourceOwnershipPath:    testOwnershipConfigPath,
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)
@@ -73,6 +75,7 @@ func TestLoadEmptyValuesKeepDefaults(t *testing.T) {
 	want.AgentConfigPath = testAgentConfigPath   // required, so never part of Defaults
 	want.PolicyConfigPath = testPolicyConfigPath // required, so never part of Defaults
 	want.ReviewerConfigPath = testReviewerConfigPath
+	want.ResourceOwnershipBackend = OwnershipBackendStatic
 	want.ResourceOwnershipPath = testOwnershipConfigPath
 	if got != want {
 		t.Fatalf("Load() = %+v, want defaults %+v", got, want)
@@ -98,18 +101,19 @@ func TestLoadOverrides(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 	want := Config{
-		HTTPAddr:              "127.0.0.1:9090",
-		LogLevel:              slog.LevelDebug,
-		ReadHeaderTimeout:     time.Second,
-		ReadTimeout:           2 * time.Second,
-		WriteTimeout:          3 * time.Second,
-		IdleTimeout:           4 * time.Minute,
-		ShutdownTimeout:       500 * time.Millisecond,
-		ToolRegistryPath:      "/etc/sentinelapi/tools.json",
-		AgentConfigPath:       "/etc/sentinelapi/agents.json",
-		PolicyConfigPath:      "/etc/sentinelapi/policy.json",
-		ReviewerConfigPath:    "/etc/sentinelapi/reviewers.json",
-		ResourceOwnershipPath: "/etc/sentinelapi/ownership.json",
+		HTTPAddr:                 "127.0.0.1:9090",
+		LogLevel:                 slog.LevelDebug,
+		ReadHeaderTimeout:        time.Second,
+		ReadTimeout:              2 * time.Second,
+		WriteTimeout:             3 * time.Second,
+		IdleTimeout:              4 * time.Minute,
+		ShutdownTimeout:          500 * time.Millisecond,
+		ToolRegistryPath:         "/etc/sentinelapi/tools.json",
+		AgentConfigPath:          "/etc/sentinelapi/agents.json",
+		PolicyConfigPath:         "/etc/sentinelapi/policy.json",
+		ReviewerConfigPath:       "/etc/sentinelapi/reviewers.json",
+		ResourceOwnershipBackend: OwnershipBackendStatic,
+		ResourceOwnershipPath:    "/etc/sentinelapi/ownership.json",
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)
