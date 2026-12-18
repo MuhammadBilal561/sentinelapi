@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MuhammadBilal561/sentinelapi/internal/ownership"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -118,7 +119,7 @@ func ensureRuntimeRole(t *testing.T, admin *sql.DB, runtimeDSN string) (role str
 	return role
 }
 
-func applyOwnershipMigration(t *testing.T, db *sql.DB) {
+func applyOwnershipMigration(t *testing.T, adminDSN string) {
 	t.Helper()
 	migration, err := os.ReadFile(filepath.Join(repoRoot(), "migrations", "0001_resource_ownership.sql"))
 	if err != nil {
@@ -126,14 +127,19 @@ func applyOwnershipMigration(t *testing.T, db *sql.DB) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	for _, statement := range strings.Split(string(migration), ";") {
-		statement = strings.TrimSpace(statement)
-		if statement == "" {
-			continue
+	conn, err := pgx.Connect(ctx, adminDSN)
+	if err != nil {
+		t.Fatal("cannot connect to the PostgreSQL test database for migration")
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+
+	results := conn.PgConn().Exec(ctx, string(migration))
+	if _, err := results.ReadAll(); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			t.Fatalf("cannot apply ownership migration: SQLSTATE %s", pgErr.Code)
 		}
-		if _, err := db.ExecContext(ctx, statement); err != nil {
-			t.Fatalf("cannot apply ownership migration statement: %v", err)
-		}
+		t.Fatal("cannot apply ownership migration")
 	}
 }
 
@@ -181,10 +187,19 @@ func openPostgresOwnership(t *testing.T, dsn string) *ownership.PostgresProvider
 	return provider
 }
 
+const expectedOwnershipTableComment = "Authoritative resource-to-tenant ownership. updated_at is an absolute timestamp; clients should render it in UTC."
+
 func TestPostgresOwnershipIntegration(t *testing.T) {
 	adminDSN, runtimeDSN := postgresIntegrationDSNs(t)
 	db := openIntegrationDB(t, adminDSN)
-	applyOwnershipMigration(t, db)
+	applyOwnershipMigration(t, adminDSN)
+	var tableComment sql.NullString
+	if err := db.QueryRow(`SELECT obj_description('public.resource_ownership'::regclass, 'pg_class')`).Scan(&tableComment); err != nil {
+		t.Fatal("cannot read the ownership table comment")
+	}
+	if !tableComment.Valid || tableComment.String != expectedOwnershipTableComment {
+		t.Fatal("ownership table comment does not match the migration")
+	}
 	runtimeRole := ensureRuntimeRole(t, db, runtimeDSN)
 
 	t.Run("provider lookup lifecycle", func(t *testing.T) {
