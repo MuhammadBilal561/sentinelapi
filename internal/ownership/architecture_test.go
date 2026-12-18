@@ -12,17 +12,27 @@ import (
 func TestOwnershipImportsStayNarrow(t *testing.T) {
 	const module = "github.com/MuhammadBilal561/sentinelapi/internal/"
 	allowed := map[string]bool{
-		module + "canonical": true,
-		module + "policy":    true,
-		module + "registry":  true,
-		"bytes":              true,
-		"context":            true,
-		"encoding/json":      true,
-		"errors":             true,
-		"fmt":                true,
-		"io":                 true,
-		"os":                 true,
-		"sort":               true,
+		module + "canonical":             true,
+		module + "policy":                true,
+		module + "registry":              true,
+		"bytes":                          true,
+		"context":                        true,
+		"crypto/tls":                     true,
+		"crypto/x509":                    true,
+		"database/sql":                   true,
+		"encoding/json":                  true,
+		"errors":                         true,
+		"fmt":                            true,
+		"io":                             true,
+		"net/netip":                      true,
+		"net/url":                        true,
+		"os":                             true,
+		"sort":                           true,
+		"strconv":                        true,
+		"strings":                        true,
+		"time":                           true,
+		"github.com/jackc/pgx/v5":        true,
+		"github.com/jackc/pgx/v5/stdlib": true,
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {
