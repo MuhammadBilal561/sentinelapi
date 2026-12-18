@@ -29,6 +29,7 @@ jobs:
     env:
       SENTINELAPI_POSTGRES_TEST_ADMIN_DSN: 'postgres://sentinel:sentinel@127.0.0.1:5432/sentinelapi_test?sslmode=disable'
       SENTINELAPI_POSTGRES_TEST_RUNTIME_DSN: 'postgres://sentinel_runtime:runtime-password@127.0.0.1:5432/sentinelapi_test?sslmode=disable'
+      SENTINELAPI_POSTGRES_TEST_WRITER_DSN: 'postgres://sentinel_writer:writer-password@127.0.0.1:5432/sentinelapi_test?sslmode=disable'
     steps:
       - name: Check out code
         uses: actions/checkout@v7

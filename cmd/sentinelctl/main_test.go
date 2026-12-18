@@ -213,11 +213,14 @@ func TestUnknownCommandIsNotEchoedUnbounded(t *testing.T) {
 	}
 }
 
-// sentinelctl must stay a small tool: no server, registry or executor.
+// sentinelctl must stay an operator tool: no HTTP server or executor. The
+// ownership package is allowed for credential validation and administration.
 func TestSentinelctlImportsStayNarrow(t *testing.T) {
 	allowed := map[string]bool{
-		"crypto/rand": true, "flag": true, "fmt": true, "io": true, "os": true,
+		"context": true, "crypto/rand": true, "errors": true, "flag": true, "fmt": true,
+		"io": true, "os": true, "strings": true, "time": true,
 		"github.com/MuhammadBilal561/sentinelapi/internal/authn":     true,
+		"github.com/MuhammadBilal561/sentinelapi/internal/ownership": true,
 		"github.com/MuhammadBilal561/sentinelapi/internal/reviewers": true,
 	}
 	files, err := filepath.Glob("*.go")
