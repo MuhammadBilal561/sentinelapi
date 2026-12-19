@@ -81,12 +81,23 @@ type PostgresProvider struct {
 }
 
 func newPostgresProvider(db *sql.DB, q queryer, queryTimeout time.Duration) *PostgresProvider {
+	if queryTimeout <= 0 {
+		queryTimeout = defaultQueryTimeout
+	}
 	return &PostgresProvider{db: db, queryer: q, queryTimeout: queryTimeout}
 }
 
 // OpenPostgres validates the connection URL, opens a bounded pool, performs a
 // connectivity check and validates the ownership table before returning.
 func OpenPostgres(ctx context.Context, cfg PostgresConfig) (*PostgresProvider, error) {
+	db, err := openPostgresDB(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return newPostgresProvider(db, sqlQueryer{db: db}, cfg.QueryTimeout), nil
+}
+
+func openPostgresDB(ctx context.Context, cfg PostgresConfig) (*sql.DB, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrUnavailable)
 	}
@@ -141,7 +152,7 @@ func OpenPostgres(ctx context.Context, cfg PostgresConfig) (*PostgresProvider, e
 		_ = db.Close()
 		return nil, fmt.Errorf("%w: ownership schema is unavailable", ErrUnavailable)
 	}
-	return newPostgresProvider(db, sqlQueryer{db: db}, cfg.QueryTimeout), nil
+	return db, nil
 }
 
 func rejectPostgresEnvironment() error {

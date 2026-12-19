@@ -1,20 +1,23 @@
-// Command sentinelctl is the operator tool for SentinelAPI agent and reviewer
-// credentials.
+// Command sentinelctl is the operator tool for SentinelAPI credentials and
+// ownership administration.
 //
-// It has two commands:
+// Key generation:
 //
 //	sentinelctl new-key [-agent AGENT_ID]
 //	sentinelctl new-reviewer-key [-reviewer REVIEWER_ID]
 //
-// Both generate a random credential with crypto/rand and print it ONCE,
-// together with the entry to paste into the matching "keys" array. The entry
-// holds only the SHA-256 of the secret: the token cannot be recovered from it,
-// and sentinelctl never stores the token anywhere. If it is lost, generate a
-// new key and replace the entry.
+// Ownership administration:
 //
-// sentinelctl reads and writes no files, makes no network calls and does not
-// touch a running service. It does not import the HTTP server, the registry or
-// any package that executes tools.
+//	sentinelctl ownership add|get|transfer|delete [flags]
+//
+// Key commands generate a random credential with crypto/rand and print it ONCE,
+// together with the entry to paste into the matching "keys" array. Only the
+// SHA-256 of the secret is stored; the token is never stored by sentinelctl.
+//
+// Ownership commands connect to PostgreSQL using
+// SENTINELAPI_OWNERSHIP_WRITER_DATABASE_URL, which is read from the environment
+// and never accepted as a flag. sentinelctl does not start or touch the
+// SentinelAPI HTTP service and does not import any package that executes tools.
 package main
 
 import (
@@ -41,9 +44,11 @@ func main() {
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: sentinelctl new-key [-agent AGENT_ID]
        sentinelctl new-reviewer-key [-reviewer REVIEWER_ID]
+       sentinelctl ownership <add|get|transfer|delete> [flags]
 
 new-key           generate an agent credential; the token is printed once.
 new-reviewer-key  generate a reviewer credential; the token is printed once.
+ownership         provision or maintain PostgreSQL ownership records.
 `)
 }
 
@@ -59,6 +64,8 @@ func run(args []string, random io.Reader, stdout, stderr io.Writer) int {
 		return newKey(args[1:], random, stdout, stderr)
 	case "new-reviewer-key":
 		return newReviewerKey(args[1:], random, stdout, stderr)
+	case "ownership":
+		return ownershipCommand(args[1:], os.LookupEnv, openOwnershipAdmin, stdout, stderr)
 	case "help", "-h", "-help", "--help":
 		usage(stdout)
 		return exitOK

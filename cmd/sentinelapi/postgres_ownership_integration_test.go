@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,20 +18,21 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-func postgresIntegrationDSNs(t *testing.T) (adminDSN, runtimeDSN string) {
+func postgresIntegrationDSNs(t *testing.T) (adminDSN, runtimeDSN, writerDSN string) {
 	t.Helper()
 	adminDSN = os.Getenv("SENTINELAPI_POSTGRES_TEST_ADMIN_DSN")
 	runtimeDSN = os.Getenv("SENTINELAPI_POSTGRES_TEST_RUNTIME_DSN")
-	if adminDSN == "" && runtimeDSN == "" {
+	writerDSN = os.Getenv("SENTINELAPI_POSTGRES_TEST_WRITER_DSN")
+	if adminDSN == "" && runtimeDSN == "" && writerDSN == "" {
 		if os.Getenv("CI") != "" {
 			t.Fatal("PostgreSQL integration DSNs are required in CI")
 		}
 		t.Skip("PostgreSQL integration DSNs are not set")
 	}
-	if adminDSN == "" || runtimeDSN == "" {
-		t.Fatal("both PostgreSQL integration DSNs must be set")
+	if adminDSN == "" || runtimeDSN == "" || writerDSN == "" {
+		t.Fatal("all PostgreSQL integration DSNs must be set")
 	}
-	return adminDSN, runtimeDSN
+	return adminDSN, runtimeDSN, writerDSN
 }
 
 func openIntegrationDB(t *testing.T, dsn string) *sql.DB {
@@ -119,6 +121,102 @@ func ensureRuntimeRole(t *testing.T, admin *sql.DB, runtimeDSN string) (role str
 	return role
 }
 
+func ensureWriterRole(t *testing.T, admin *sql.DB, writerDSN string) (role string) {
+	t.Helper()
+	u, err := url.Parse(writerDSN)
+	if err != nil || u.User == nil {
+		t.Fatal("the writer PostgreSQL DSN is invalid")
+	}
+	role = u.User.Username()
+	password, _ := u.User.Password()
+	database := strings.TrimPrefix(u.Path, "/")
+	if role == "" || password == "" || database == "" {
+		t.Fatal("the writer PostgreSQL DSN must name a user, password and database")
+	}
+	var currentUser, currentDatabase string
+	if err := admin.QueryRow(`SELECT current_user, current_database()`).Scan(&currentUser, &currentDatabase); err != nil {
+		t.Fatal("cannot inspect the administrative PostgreSQL connection")
+	}
+	if role == currentUser {
+		t.Fatal("the writer PostgreSQL role must differ from the administrative role")
+	}
+	if database != currentDatabase {
+		t.Fatal("the writer PostgreSQL DSN must target the same test database")
+	}
+
+	var exists bool
+	if err := admin.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, role).Scan(&exists); err != nil {
+		t.Fatal("cannot inspect the writer PostgreSQL role")
+	}
+	ident := quoteIdent(role)
+	passwordLiteral := quoteLiteral(password)
+	attributes := ` WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD ` + passwordLiteral
+	if exists {
+		adminExec(t, admin, "update writer role", `ALTER ROLE `+ident+attributes)
+	} else {
+		adminExec(t, admin, "create writer role", `CREATE ROLE `+ident+attributes)
+	}
+	adminExec(t, admin, "revoke writer database create", `REVOKE CREATE, TEMP ON DATABASE `+quoteIdent(database)+` FROM `+ident)
+	adminExec(t, admin, "grant writer database connect", `GRANT CONNECT ON DATABASE `+quoteIdent(database)+` TO `+ident)
+	adminExec(t, admin, "grant writer schema usage", `GRANT USAGE ON SCHEMA public TO `+ident)
+	adminExec(t, admin, "revoke writer table privileges", `REVOKE ALL PRIVILEGES ON public.resource_ownership FROM `+ident)
+	adminExec(t, admin, "grant writer table privileges", `GRANT SELECT, INSERT, UPDATE, DELETE ON public.resource_ownership TO `+ident)
+	adminExec(t, admin, "revoke writer schema create", `REVOKE CREATE ON SCHEMA public FROM `+ident)
+	assertWriterRoleIsolation(t, admin, role, database)
+	return role
+}
+
+func assertWriterRoleIsolation(t *testing.T, admin *sql.DB, role, database string) {
+	t.Helper()
+	var super, createdb, createrole, inherit, replication, bypassRLS bool
+	if err := admin.QueryRow(
+		`SELECT rolsuper, rolcreatedb, rolcreaterole, rolinherit, rolreplication, rolbypassrls
+		 FROM pg_roles WHERE rolname = $1`, role,
+	).Scan(&super, &createdb, &createrole, &inherit, &replication, &bypassRLS); err != nil {
+		t.Fatal("cannot inspect writer role attributes")
+	}
+	if super || createdb || createrole || inherit || replication || bypassRLS {
+		t.Fatal("writer role has elevated PostgreSQL attributes")
+	}
+
+	rows, err := admin.Query(
+		`SELECT 1 FROM pg_auth_members
+		 WHERE member = (SELECT oid FROM pg_roles WHERE rolname = $1) LIMIT 1`, role,
+	)
+	if err != nil {
+		t.Fatal("cannot inspect writer role memberships")
+	}
+	hasMembership := rows.Next()
+	iterationErr := rows.Err()
+	closeErr := rows.Close()
+	if iterationErr != nil {
+		t.Fatal("cannot read writer role memberships")
+	}
+	if closeErr != nil {
+		t.Fatal("cannot close writer role membership query")
+	}
+	if hasMembership {
+		t.Fatal("writer role must not be a member of any other role")
+	}
+
+	var tableOwner string
+	if err := admin.QueryRow(
+		`SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'resource_ownership'`,
+	).Scan(&tableOwner); err != nil {
+		t.Fatal("cannot inspect ownership table owner")
+	}
+	if tableOwner == role {
+		t.Fatal("writer role must not own the ownership table")
+	}
+	var databaseOwner string
+	if err := admin.QueryRow(`SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = $1`, database).Scan(&databaseOwner); err != nil {
+		t.Fatal("cannot inspect database owner")
+	}
+	if databaseOwner == role {
+		t.Fatal("writer role must not own the database")
+	}
+}
+
 func applyOwnershipMigration(t *testing.T, adminDSN string) {
 	t.Helper()
 	migration, err := os.ReadFile(filepath.Join(repoRoot(), "migrations", "0001_resource_ownership.sql"))
@@ -190,7 +288,7 @@ func openPostgresOwnership(t *testing.T, dsn string) *ownership.PostgresProvider
 const expectedOwnershipTableComment = "Authoritative resource-to-tenant ownership. updated_at is an absolute timestamp; clients should render it in UTC."
 
 func TestPostgresOwnershipIntegration(t *testing.T) {
-	adminDSN, runtimeDSN := postgresIntegrationDSNs(t)
+	adminDSN, runtimeDSN, writerDSN := postgresIntegrationDSNs(t)
 	db := openIntegrationDB(t, adminDSN)
 	applyOwnershipMigration(t, adminDSN)
 	var tableComment sql.NullString
@@ -201,6 +299,10 @@ func TestPostgresOwnershipIntegration(t *testing.T) {
 		t.Fatal("ownership table comment does not match the migration")
 	}
 	runtimeRole := ensureRuntimeRole(t, db, runtimeDSN)
+	writerRole := ensureWriterRole(t, db, writerDSN)
+	if writerRole == runtimeRole {
+		t.Fatal("runtime and writer roles must differ")
+	}
 
 	t.Run("provider lookup lifecycle", func(t *testing.T) {
 		resetOwnership(t, db)
@@ -360,6 +462,110 @@ func TestPostgresOwnershipIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("writer ownership administration", func(t *testing.T) {
+		resetOwnership(t, db)
+		store, err := ownership.OpenPostgresAdmin(context.Background(), ownership.PostgresConfig{DatabaseURL: writerDSN})
+		if err != nil {
+			t.Fatalf("cannot open the ownership writer store: %v", err)
+		}
+		defer store.Close()
+		ref := ownership.ResourceRef{Type: "order", ID: "ord_writer"}
+		created, err := store.Create(context.Background(), ref, "t_acme")
+		if err != nil || created.TenantID != "t_acme" {
+			t.Fatalf("Create = %+v, %v", created, err)
+		}
+		if _, err := store.Create(context.Background(), ref, "t_other"); !errors.Is(err, ownership.ErrAlreadyExists) {
+			t.Fatalf("duplicate Create error = %v", err)
+		}
+		got, err := store.Get(context.Background(), ref)
+		if err != nil || got.TenantID != "t_acme" {
+			t.Fatalf("Get after duplicate = %+v, %v", got, err)
+		}
+		if _, err := store.Get(context.Background(), ownership.ResourceRef{Type: "order", ID: "ord_writer_missing"}); !errors.Is(err, ownership.ErrNotFound) {
+			t.Fatalf("missing Get error = %v", err)
+		}
+		if _, err := store.Transfer(context.Background(), ref, "t_wrong", "t_new"); !errors.Is(err, ownership.ErrPrecondition) {
+			t.Fatalf("wrong-owner Transfer error = %v", err)
+		}
+		if got, _ := store.Get(context.Background(), ref); got.TenantID != "t_acme" {
+			t.Fatalf("wrong-owner transfer changed tenant to %s", got.TenantID)
+		}
+		transferred, err := store.Transfer(context.Background(), ref, "t_acme", "t_new")
+		if err != nil || transferred.TenantID != "t_new" {
+			t.Fatalf("Transfer = %+v, %v", transferred, err)
+		}
+		if !transferred.UpdatedAt.After(created.UpdatedAt) {
+			t.Fatalf("updated_at did not advance: created %s, transferred %s", created.UpdatedAt, transferred.UpdatedAt)
+		}
+		if err := store.Delete(context.Background(), ref, "t_wrong"); !errors.Is(err, ownership.ErrPrecondition) {
+			t.Fatalf("wrong-owner Delete error = %v", err)
+		}
+		if err := store.Delete(context.Background(), ref, "t_new"); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		if _, err := store.Get(context.Background(), ref); !errors.Is(err, ownership.ErrNotFound) {
+			t.Fatalf("Get after delete error = %v", err)
+		}
+	})
+
+	t.Run("writer role cannot SET ROLE", func(t *testing.T) {
+		writerDB := openIntegrationDB(t, writerDSN)
+		probe := fmt.Sprintf("writer_probe_%d", time.Now().UnixNano())
+		adminExec(t, db, "create writer probe role", `CREATE ROLE `+quoteIdent(probe)+` NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`)
+		defer adminExec(t, db, "drop writer probe role", `DROP ROLE IF EXISTS `+quoteIdent(probe))
+
+		var current string
+		if err := writerDB.QueryRow(`SELECT current_user`).Scan(&current); err != nil {
+			t.Fatal("cannot determine the writer connection identity")
+		}
+		if current != writerRole {
+			t.Fatalf("writer connection authenticated as %s, want %s", current, writerRole)
+		}
+		if _, err := writerDB.Exec(`SET ROLE ` + quoteIdent(probe)); err == nil {
+			_, _ = writerDB.Exec(`RESET ROLE`)
+			t.Fatal("the writer login was able to SET ROLE")
+		} else if state := sqlState(err); state != "42501" {
+			t.Fatalf("SET ROLE SQLSTATE = %s, want 42501", state)
+		}
+		if err := writerDB.QueryRow(`SELECT current_user`).Scan(&current); err != nil || current != writerRole {
+			t.Fatalf("writer identity changed after SET ROLE denial: %s, %v", current, err)
+		}
+	})
+	t.Run("writer privilege boundary", func(t *testing.T) {
+		writerDB := openIntegrationDB(t, writerDSN)
+		adminExec(t, db, "drop unrelated table", `DROP TABLE IF EXISTS public.ownership_unrelated_m53`)
+		adminExec(t, db, "create unrelated table", `CREATE TABLE public.ownership_unrelated_m53 (value integer)`)
+		adminExec(t, db, "drop forbidden schema", `DROP SCHEMA IF EXISTS writer_forbidden_m53 CASCADE`)
+		adminExec(t, db, "drop forbidden role", `DROP ROLE IF EXISTS writer_forbidden_m53`)
+		defer func() {
+			adminExec(t, db, "cleanup unrelated table", `DROP TABLE IF EXISTS public.ownership_unrelated_m53`)
+			adminExec(t, db, "cleanup forbidden schema", `DROP SCHEMA IF EXISTS writer_forbidden_m53 CASCADE`)
+			adminExec(t, db, "cleanup forbidden role", `DROP ROLE IF EXISTS writer_forbidden_m53`)
+		}()
+		denied := []struct {
+			name string
+			sql  string
+		}{
+			{"create table", `CREATE TABLE public.writer_forbidden_m53 (x integer)`},
+			{"alter ownership table", `ALTER TABLE public.resource_ownership ADD COLUMN writer_forbidden integer`},
+			{"drop ownership table", `DROP TABLE public.resource_ownership`},
+			{"create schema", `CREATE SCHEMA writer_forbidden_m53`},
+			{"create role", `CREATE ROLE writer_forbidden_m53`},
+			{"truncate ownership", `TRUNCATE public.resource_ownership`},
+			{"insert unrelated", `INSERT INTO public.ownership_unrelated_m53 (value) VALUES (1)`},
+			{"update unrelated", `UPDATE public.ownership_unrelated_m53 SET value = 2`},
+			{"delete unrelated", `DELETE FROM public.ownership_unrelated_m53`},
+		}
+		for _, tc := range denied {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := writerDB.Exec(tc.sql); err == nil {
+					t.Fatal("the ownership writer performed an operation outside its grants")
+				} else if state := sqlState(err); state != "42501" {
+					t.Fatalf("SQLSTATE = %s, want 42501", state)
+				}
+			})
+		}
+	})
 	t.Run("search path and shadow tables", func(t *testing.T) {
 		resetOwnership(t, db)
 		putOwnership(t, db, "order", "ord_1", "t_acme")
