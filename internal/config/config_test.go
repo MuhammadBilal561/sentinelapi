@@ -24,6 +24,7 @@ func lookupFrom(env map[string]string) LookupFunc {
 		EnvReviewerConfigPath:       testReviewerConfigPath,
 		EnvResourceOwnershipBackend: OwnershipBackendStatic,
 		EnvResourceOwnershipPath:    testOwnershipConfigPath,
+		EnvApprovalAuditBackend:     ApprovalAuditBackendMemory,
 	}
 	for k, v := range env {
 		withAgents[k] = v
@@ -58,6 +59,7 @@ func TestLoadDefaults(t *testing.T) {
 		ReviewerConfigPath:       testReviewerConfigPath,
 		ResourceOwnershipBackend: OwnershipBackendStatic,
 		ResourceOwnershipPath:    testOwnershipConfigPath,
+		ApprovalAuditBackend:     ApprovalAuditBackendMemory,
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)
@@ -77,6 +79,7 @@ func TestLoadEmptyValuesKeepDefaults(t *testing.T) {
 	want.ReviewerConfigPath = testReviewerConfigPath
 	want.ResourceOwnershipBackend = OwnershipBackendStatic
 	want.ResourceOwnershipPath = testOwnershipConfigPath
+	want.ApprovalAuditBackend = ApprovalAuditBackendMemory
 	if got != want {
 		t.Fatalf("Load() = %+v, want defaults %+v", got, want)
 	}
@@ -114,6 +117,7 @@ func TestLoadOverrides(t *testing.T) {
 		ReviewerConfigPath:       "/etc/sentinelapi/reviewers.json",
 		ResourceOwnershipBackend: OwnershipBackendStatic,
 		ResourceOwnershipPath:    "/etc/sentinelapi/ownership.json",
+		ApprovalAuditBackend:     ApprovalAuditBackendMemory,
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)

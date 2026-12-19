@@ -17,6 +17,7 @@ import (
 
 type Governor interface {
 	Evaluate(governance.EvaluateRequest) (governance.Evaluation, error)
+	EvaluateContext(context.Context, governance.EvaluateRequest) (governance.Evaluation, error)
 	Execute(context.Context, governance.ExecuteRequest) (governance.ExecuteResult, error)
 }
 

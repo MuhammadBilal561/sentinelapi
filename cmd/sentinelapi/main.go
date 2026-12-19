@@ -28,6 +28,7 @@ import (
 	"github.com/MuhammadBilal561/sentinelapi/internal/executor"
 	"github.com/MuhammadBilal561/sentinelapi/internal/governance"
 	"github.com/MuhammadBilal561/sentinelapi/internal/ownership"
+	"github.com/MuhammadBilal561/sentinelapi/internal/persistence"
 	"github.com/MuhammadBilal561/sentinelapi/internal/policy"
 	"github.com/MuhammadBilal561/sentinelapi/internal/registry"
 	"github.com/MuhammadBilal561/sentinelapi/internal/reviewers"
@@ -148,14 +149,33 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 		return exitConfig
 	}
 
-	ledger, err := audit.New(audit.Config{Capacity: auditCapacity})
-	if err != nil {
-		logger.Error("cannot configure audit ledger", "error", err.Error())
-		return exitConfig
+	var ledger *audit.Ledger
+	var approvals *approval.Manager
+	switch cfg.ApprovalAuditBackend {
+	case config.ApprovalAuditBackendMemory:
+		ledger, err = audit.New(audit.Config{Capacity: auditCapacity})
+		if err == nil {
+			approvals, err = approval.New(approval.Config{Capacity: approvalCapacity, Audit: ledger})
+		}
+	case config.ApprovalAuditBackendPostgres:
+		var store *persistence.Store
+		store, err = persistence.NewPostgresStore(ctx, ownership.PostgresConfig{DatabaseURL: cfg.ApprovalAuditDatabaseURL})
+		if err == nil {
+			defer func() {
+				if closeErr := store.Close(); closeErr != nil {
+					logger.Error("cannot close approval/audit database pool")
+				}
+			}()
+			ledger, err = audit.New(audit.Config{Backend: store})
+			if err == nil {
+				approvals, err = approval.New(approval.Config{Capacity: approvalCapacity, Audit: ledger, Store: store})
+			}
+		}
+	default:
+		err = fmt.Errorf("invalid approval/audit backend")
 	}
-	approvals, err := approval.New(approval.Config{Capacity: approvalCapacity, Audit: ledger})
 	if err != nil {
-		logger.Error("cannot configure approval manager", "error", err.Error())
+		logger.Error("cannot configure approval/audit storage", "error", err.Error())
 		return exitConfig
 	}
 	governor, err := governance.New(governance.Config{

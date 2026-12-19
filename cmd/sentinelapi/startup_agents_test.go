@@ -39,11 +39,11 @@ func failStartup(t *testing.T, env map[string]string) (stdout, stderr string) {
 
 func baseEnv(t *testing.T) map[string]string {
 	return map[string]string{
-		"TOOL_REGISTRY_PATH":         exampleRegistryPath(),
-		"AGENT_CONFIG_PATH":          validAgentsPath(t),
-		"POLICY_CONFIG_PATH":         validPolicyPath(t),
-		"REVIEWER_CONFIG_PATH":       validReviewersPath(t),
-		"RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
+		"TOOL_REGISTRY_PATH":     exampleRegistryPath(),
+		"AGENT_CONFIG_PATH":      validAgentsPath(t),
+		"POLICY_CONFIG_PATH":     validPolicyPath(t),
+		"REVIEWER_CONFIG_PATH":   validReviewersPath(t),
+		"APPROVAL_AUDIT_BACKEND": "memory", "RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
 	}
 }
 
@@ -517,7 +517,7 @@ func TestExampleAgentFileStartsButAuthenticatesNoOne(t *testing.T) {
 		done <- run(ctx, envLookup(map[string]string{
 			"HTTP_ADDR": "127.0.0.1:0", "TOOL_REGISTRY_PATH": exampleRegistryPath(),
 			"AGENT_CONFIG_PATH": exampleAgentsPath(), "POLICY_CONFIG_PATH": examplePolicyPath(),
-			"REVIEWER_CONFIG_PATH": exampleReviewersPath(), "RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": exampleOwnershipPath(),
+			"REVIEWER_CONFIG_PATH": exampleReviewersPath(), "APPROVAL_AUDIT_BACKEND": "memory", "RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": exampleOwnershipPath(),
 		}), out, errOut)
 	}()
 	addr := waitListening(t, out)

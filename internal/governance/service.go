@@ -119,6 +119,10 @@ func (s *Service) usable() bool {
 }
 
 func (s *Service) Evaluate(req EvaluateRequest) (Evaluation, error) {
+	return s.EvaluateContext(context.Background(), req)
+}
+
+func (s *Service) EvaluateContext(ctx context.Context, req EvaluateRequest) (Evaluation, error) {
 	if !s.usable() {
 		return Evaluation{}, failure(CodeUnavailable, nil)
 	}
@@ -126,7 +130,7 @@ func (s *Service) Evaluate(req EvaluateRequest) (Evaluation, error) {
 	if err != nil {
 		return Evaluation{}, err
 	}
-	if err := s.appendPolicyDecision(tool, req.Principal, fingerprint, decision, ""); err != nil {
+	if err := s.appendPolicyDecision(ctx, tool, req.Principal, fingerprint, decision, ""); err != nil {
 		return Evaluation{}, err
 	}
 	outcome, err := outcomeOf(decision)
@@ -154,7 +158,7 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResul
 	if err != nil {
 		return ExecuteResult{}, err
 	}
-	if err := s.appendPolicyDecision(tool, req.Principal, fingerprint, decision, req.ApprovalID); err != nil {
+	if err := s.appendPolicyDecision(ctx, tool, req.Principal, fingerprint, decision, req.ApprovalID); err != nil {
 		return ExecuteResult{}, err
 	}
 	if decision.Outcome == policy.OutcomeAllow && req.ApprovalID != "" {
@@ -177,7 +181,7 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResul
 		return ExecuteResult{}, failure(CodePolicyDenied, nil)
 	case policy.OutcomeRequireApproval:
 		if req.ApprovalID == "" {
-			created, err := s.approvals.Create(approval.Request{
+			created, err := s.approvals.CreateContext(ctx, approval.Request{
 				Decision: decision,
 				Action:   actionFor(req, tool),
 			})
@@ -198,7 +202,7 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResul
 		if err != nil {
 			return ExecuteResult{}, failure(CodeExecutorUnavailable, err)
 		}
-		consumed, err := s.approvals.Consume(req.ApprovalID, actionFor(req, tool))
+		consumed, err := s.approvals.ConsumeContext(ctx, req.ApprovalID, actionFor(req, tool))
 		if err != nil {
 			return ExecuteResult{}, approvalFailure(err)
 		}
@@ -244,13 +248,13 @@ func (s *Service) verifyOwnership(ctx context.Context, tool registry.ToolInfo, d
 		return nil
 	}
 	denied := func() error {
-		if err := s.appendOwnership(tool, req.Principal, fingerprint, req.ApprovalID, audit.EventOwnershipDenied, audit.ReasonOwnershipDenied); err != nil {
+		if err := s.appendOwnership(ctx, tool, req.Principal, fingerprint, req.ApprovalID, audit.EventOwnershipDenied, audit.ReasonOwnershipDenied); err != nil {
 			return err
 		}
 		return failure(CodeOwnershipDenied, nil)
 	}
 	unavailable := func() error {
-		if err := s.appendOwnership(tool, req.Principal, fingerprint, req.ApprovalID, audit.EventOwnershipUnavailable, audit.ReasonOwnershipUnavailable); err != nil {
+		if err := s.appendOwnership(ctx, tool, req.Principal, fingerprint, req.ApprovalID, audit.EventOwnershipUnavailable, audit.ReasonOwnershipUnavailable); err != nil {
 			return err
 		}
 		return failure(CodeOwnershipUnavailable, nil)
@@ -288,14 +292,14 @@ func (s *Service) verifyOwnership(ctx context.Context, tool registry.ToolInfo, d
 	if owner != decision.TenantID {
 		return denied()
 	}
-	if err := s.appendOwnership(tool, req.Principal, fingerprint, req.ApprovalID, audit.EventOwnershipAllowed, audit.ReasonOwnershipAllowed); err != nil {
+	if err := s.appendOwnership(ctx, tool, req.Principal, fingerprint, req.ApprovalID, audit.EventOwnershipAllowed, audit.ReasonOwnershipAllowed); err != nil {
 		return err
 	}
 	return nil
 }
 
-func (s *Service) appendOwnership(tool registry.ToolInfo, principal authn.Principal, fingerprint approval.ActionFingerprint, approvalID string, eventType audit.EventType, reason audit.ReasonCode) error {
-	_, err := s.audit.Append(audit.Event{
+func (s *Service) appendOwnership(ctx context.Context, tool registry.ToolInfo, principal authn.Principal, fingerprint approval.ActionFingerprint, approvalID string, eventType audit.EventType, reason audit.ReasonCode) error {
+	_, err := s.audit.AppendContext(ctx, audit.Event{
 		Type:              eventType,
 		ApprovalID:        approvalID,
 		AgentID:           principal.AgentID(),
@@ -327,7 +331,7 @@ func (s *Service) runWith(
 	outcome Outcome,
 	reason policy.ReasonCode,
 ) (ExecuteResult, error) {
-	if err := s.appendExecution(tool, req.Principal, fingerprint, approvalID, audit.EventExecutionStarted, audit.ReasonExecutionStarted); err != nil {
+	if err := s.appendExecution(ctx, tool, req.Principal, fingerprint, approvalID, audit.EventExecutionStarted, audit.ReasonExecutionStarted); err != nil {
 		return ExecuteResult{}, err
 	}
 
@@ -339,23 +343,23 @@ func (s *Service) runWith(
 		IdempotencyKey: req.IdempotencyKey,
 	})
 	if execErr != nil {
-		if err := s.appendExecution(tool, req.Principal, fingerprint, approvalID, audit.EventExecutionFailed, audit.ReasonExecutionFailed); err != nil {
+		if err := s.appendExecution(ctx, tool, req.Principal, fingerprint, approvalID, audit.EventExecutionFailed, audit.ReasonExecutionFailed); err != nil {
 			return ExecuteResult{}, failure(CodeExecutionOutcomeUnknown, err)
 		}
 		return ExecuteResult{}, failure(CodeExecutionFailed, execErr)
 	}
-	if err := s.appendExecution(tool, req.Principal, fingerprint, approvalID, audit.EventExecutionSucceeded, audit.ReasonExecutionSucceeded); err != nil {
+	if err := s.appendExecution(ctx, tool, req.Principal, fingerprint, approvalID, audit.EventExecutionSucceeded, audit.ReasonExecutionSucceeded); err != nil {
 		return ExecuteResult{}, failure(CodeExecutionOutcomeUnknown, err)
 	}
 	return ExecuteResult{Decision: outcome, Reason: reason.String(), Executed: true, Output: result.Output}, nil
 }
 
-func (s *Service) appendPolicyDecision(tool registry.ToolInfo, principal authn.Principal, fingerprint approval.ActionFingerprint, decision policy.Decision, approvalID string) error {
+func (s *Service) appendPolicyDecision(ctx context.Context, tool registry.ToolInfo, principal authn.Principal, fingerprint approval.ActionFingerprint, decision policy.Decision, approvalID string) error {
 	eventType, reason, err := policyEvent(decision)
 	if err != nil {
 		return err
 	}
-	_, err = s.audit.Append(audit.Event{
+	_, err = s.audit.AppendContext(ctx, audit.Event{
 		Type:              eventType,
 		ApprovalID:        approvalID,
 		AgentID:           principal.AgentID(),
@@ -369,8 +373,8 @@ func (s *Service) appendPolicyDecision(tool registry.ToolInfo, principal authn.P
 	return nil
 }
 
-func (s *Service) appendExecution(tool registry.ToolInfo, principal authn.Principal, fingerprint approval.ActionFingerprint, approvalID string, eventType audit.EventType, reason audit.ReasonCode) error {
-	_, err := s.audit.Append(audit.Event{
+func (s *Service) appendExecution(ctx context.Context, tool registry.ToolInfo, principal authn.Principal, fingerprint approval.ActionFingerprint, approvalID string, eventType audit.EventType, reason audit.ReasonCode) error {
+	_, err := s.audit.AppendContext(ctx, audit.Event{
 		Type:              eventType,
 		ApprovalID:        approvalID,
 		AgentID:           principal.AgentID(),

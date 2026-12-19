@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -110,8 +111,13 @@ func (h *approvalHandlers) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	list, err := h.approvals.ListSummariesContext(r.Context())
+	if err != nil {
+		writeApprovalError(w, r, err)
+		return
+	}
 	var scoped []approval.Approval
-	for _, a := range h.approvals.ListSummaries() {
+	for _, a := range list {
 		if h.authz.Authorize(principal, a.AgentID, a.ToolName) != nil {
 			continue
 		}
@@ -153,7 +159,7 @@ func (h *approvalHandlers) detail(w http.ResponseWriter, r *http.Request) {
 		writeUnauthenticated(w, r)
 		return
 	}
-	a, code := h.accessible(principal, r.PathValue("id"))
+	a, code := h.accessible(r.Context(), principal, r.PathValue("id"))
 	if code != "" {
 		writeCode(w, r, code)
 		return
@@ -185,7 +191,7 @@ func (h *approvalHandlers) decide(w http.ResponseWriter, r *http.Request, approv
 	if !h.emptyDecisionBody(w, r) {
 		return
 	}
-	a, code := h.accessible(principal, r.PathValue("id"))
+	a, code := h.accessible(r.Context(), principal, r.PathValue("id"))
 	if code != "" {
 		writeCode(w, r, code)
 		return
@@ -197,9 +203,9 @@ func (h *approvalHandlers) decide(w http.ResponseWriter, r *http.Request, approv
 	}
 	var updated approval.Approval
 	if approveAction {
-		updated, err = h.approvals.Approve(a.ID, reviewer)
+		updated, err = h.approvals.ApproveContext(r.Context(), a.ID, reviewer)
 	} else {
-		updated, err = h.approvals.Reject(a.ID, reviewer)
+		updated, err = h.approvals.RejectContext(r.Context(), a.ID, reviewer)
 	}
 	if err != nil {
 		writeApprovalError(w, r, err)
@@ -211,14 +217,14 @@ func (h *approvalHandlers) decide(w http.ResponseWriter, r *http.Request, approv
 	})
 }
 
-func (h *approvalHandlers) accessible(principal reviewers.Principal, id string) (approval.Approval, string) {
+func (h *approvalHandlers) accessible(ctx context.Context, principal reviewers.Principal, id string) (approval.Approval, string) {
 	if h.approvals == nil || !h.approvals.Available() || h.authz == nil {
 		return approval.Approval{}, CodeServiceUnavailable
 	}
 	if !validApprovalID(id) {
 		return approval.Approval{}, CodeApprovalNotFound
 	}
-	a, err := h.approvals.Get(id)
+	a, err := h.approvals.GetContext(ctx, id)
 	if err != nil {
 		switch {
 		case errors.Is(err, approval.ErrNotFound):

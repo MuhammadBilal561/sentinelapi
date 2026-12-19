@@ -32,11 +32,16 @@ const (
 	EnvResourceOwnershipBackend     = "RESOURCE_OWNERSHIP_BACKEND"
 	EnvResourceOwnershipPath        = "RESOURCE_OWNERSHIP_PATH"
 	EnvResourceOwnershipDatabaseURL = "RESOURCE_OWNERSHIP_DATABASE_URL"
+	EnvApprovalAuditBackend         = "APPROVAL_AUDIT_BACKEND"
+	EnvApprovalAuditDatabaseURL     = "APPROVAL_AUDIT_DATABASE_URL"
 )
 
 const (
 	OwnershipBackendStatic   = "static"
 	OwnershipBackendPostgres = "postgres"
+
+	ApprovalAuditBackendMemory   = "memory"
+	ApprovalAuditBackendPostgres = "postgres"
 )
 
 // DefaultToolRegistryPath is where the tool registry is read from when
@@ -86,6 +91,13 @@ type Config struct {
 	// ResourceOwnershipDatabaseURL is the PostgreSQL connection URL. It is
 	// required only for the postgres backend and is never logged.
 	ResourceOwnershipDatabaseURL string
+
+	// ApprovalAuditBackend selects in-memory or durable approval/audit storage.
+	ApprovalAuditBackend string
+
+	// ApprovalAuditDatabaseURL is the durable PostgreSQL connection URL. It is
+	// required only for the postgres backend and is never logged.
+	ApprovalAuditDatabaseURL string
 }
 
 // LookupFunc looks up an environment variable, like os.LookupEnv.
@@ -199,6 +211,33 @@ func Load(lookup LookupFunc) (Config, error) {
 		}
 		if ownershipPathSet {
 			errs = append(errs, fmt.Errorf("%s must not be set when %s=%q", EnvResourceOwnershipPath, EnvResourceOwnershipBackend, OwnershipBackendPostgres))
+		}
+	}
+
+	approvalAuditBackend, approvalAuditBackendSet := value(lookup, EnvApprovalAuditBackend)
+	if !approvalAuditBackendSet {
+		errs = append(errs, fmt.Errorf("%s is required: set it to %q or %q", EnvApprovalAuditBackend, ApprovalAuditBackendMemory, ApprovalAuditBackendPostgres))
+	} else {
+		switch approvalAuditBackend {
+		case ApprovalAuditBackendMemory, ApprovalAuditBackendPostgres:
+			cfg.ApprovalAuditBackend = approvalAuditBackend
+		default:
+			errs = append(errs, fmt.Errorf("%s must be %q or %q", EnvApprovalAuditBackend, ApprovalAuditBackendMemory, ApprovalAuditBackendPostgres))
+		}
+	}
+	approvalAuditURL, approvalAuditURLSet := value(lookup, EnvApprovalAuditDatabaseURL)
+	switch approvalAuditBackend {
+	case ApprovalAuditBackendMemory:
+		if approvalAuditURLSet {
+			errs = append(errs, fmt.Errorf("%s must not be set when %s=%q", EnvApprovalAuditDatabaseURL, EnvApprovalAuditBackend, ApprovalAuditBackendMemory))
+		}
+	case ApprovalAuditBackendPostgres:
+		if !approvalAuditURLSet {
+			errs = append(errs, fmt.Errorf("%s is required for the postgres approval/audit backend", EnvApprovalAuditDatabaseURL))
+		} else if err := validateOpaqueValue(approvalAuditURL); err != nil {
+			errs = append(errs, fmt.Errorf("invalid %s: %w", EnvApprovalAuditDatabaseURL, err))
+		} else {
+			cfg.ApprovalAuditDatabaseURL = approvalAuditURL
 		}
 	}
 

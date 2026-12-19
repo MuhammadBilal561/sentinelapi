@@ -7,12 +7,12 @@ import (
 
 func TestResourceOwnershipPathIsRequired(t *testing.T) {
 	base := map[string]string{
-		EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath, EnvReviewerConfigPath: testReviewerConfigPath, EnvResourceOwnershipBackend: OwnershipBackendStatic,
+		EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath, EnvReviewerConfigPath: testReviewerConfigPath, EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic,
 	}
 	for name, env := range map[string]map[string]string{
 		"unset":           base,
-		"empty":           {EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath, EnvReviewerConfigPath: testReviewerConfigPath, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: ""},
-		"only whitespace": {EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath, EnvReviewerConfigPath: testReviewerConfigPath, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: "   "},
+		"empty":           {EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath, EnvReviewerConfigPath: testReviewerConfigPath, EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: ""},
+		"only whitespace": {EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath, EnvReviewerConfigPath: testReviewerConfigPath, EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: "   "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := Load(lookupExactly(env))
@@ -42,7 +42,7 @@ func TestResourceOwnershipPathValue(t *testing.T) {
 	} {
 		cfg, err := Load(lookupExactly(map[string]string{
 			EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath,
-			EnvReviewerConfigPath: testReviewerConfigPath, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: p,
+			EnvReviewerConfigPath: testReviewerConfigPath, EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: p,
 		}))
 		if err != nil || cfg.ResourceOwnershipPath != p {
 			t.Errorf("path %.30q: %q, %v", p, cfg.ResourceOwnershipPath, err)
@@ -50,7 +50,7 @@ func TestResourceOwnershipPathValue(t *testing.T) {
 	}
 	cfg, err := Load(lookupExactly(map[string]string{
 		EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath,
-		EnvReviewerConfigPath: testReviewerConfigPath, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: "  ownership.json  ",
+		EnvReviewerConfigPath: testReviewerConfigPath, EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: "  ownership.json  ",
 	}))
 	if err != nil || cfg.ResourceOwnershipPath != "ownership.json" {
 		t.Errorf("surrounding space should be trimmed: %q, %v", cfg.ResourceOwnershipPath, err)
@@ -58,7 +58,7 @@ func TestResourceOwnershipPathValue(t *testing.T) {
 	for name, p := range map[string]string{"NUL byte": "ownership\x00.json", "too long": strings.Repeat("a", 4097)} {
 		_, err := Load(lookupExactly(map[string]string{
 			EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath,
-			EnvReviewerConfigPath: testReviewerConfigPath, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: p,
+			EnvReviewerConfigPath: testReviewerConfigPath, EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: p,
 		}))
 		if err == nil || !strings.Contains(err.Error(), EnvResourceOwnershipPath) {
 			t.Errorf("%s: %v", name, err)

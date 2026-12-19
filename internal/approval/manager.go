@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -47,6 +48,7 @@ type Config struct {
 	Capacity int
 	Now      func() time.Time
 	Audit    *audit.Ledger
+	Store    Store
 }
 
 // Manager is an in-memory approval manager. It stores pending, approved,
@@ -57,6 +59,7 @@ type Manager struct {
 	capacity  int
 	now       func() time.Time
 	audit     *audit.Ledger
+	store     Store
 	approvals map[string]*approvalRecord
 }
 
@@ -110,6 +113,7 @@ func New(c Config) (*Manager, error) {
 		capacity:  c.Capacity,
 		now:       c.Now,
 		audit:     c.Audit,
+		store:     c.Store,
 		approvals: make(map[string]*approvalRecord),
 	}, nil
 }
@@ -128,6 +132,11 @@ type Request struct {
 // snapshots only the tool's configured review fields, bounded to
 // MaxReviewDataBytes, for later reviewer display.
 func (m *Manager) Create(req Request) (Approval, error) {
+	return m.CreateContext(context.Background(), req)
+}
+
+// CreateContext is Create with request cancellation for durable stores.
+func (m *Manager) CreateContext(ctx context.Context, req Request) (Approval, error) {
 	if !m.usable() {
 		return Approval{}, ErrUnavailable
 	}
@@ -149,6 +158,24 @@ func (m *Manager) Create(req Request) (Approval, error) {
 	}
 	if ttl < 0 || ttl > MaxTTL {
 		return Approval{}, ErrInvalidTTL
+	}
+	if m.store != nil {
+		now, err := m.currentTime()
+		if err != nil {
+			return Approval{}, err
+		}
+		id, err := newApprovalID()
+		if err != nil {
+			return Approval{}, err
+		}
+		a := Approval{
+			ID: id, Status: Pending, AgentID: req.Action.Principal.AgentID(),
+			ToolName: req.Action.Tool.Name, ToolVersion: req.Action.Tool.Version,
+			ToolRisk: req.Action.Tool.Risk, ToolExecutor: req.Action.Tool.Executor,
+			Fingerprint: fingerprint, ReviewData: reviewData,
+			CreatedAt: now, ExpiresAt: now.Add(ttl),
+		}
+		return m.store.Create(ctx, a, EventFor(a, audit.EventApprovalRequested, ""))
 	}
 
 	m.mu.Lock()
@@ -187,8 +214,16 @@ func (m *Manager) Create(req Request) (Approval, error) {
 
 // Get returns a copy of the approval with the supplied ID.
 func (m *Manager) Get(id string) (Approval, error) {
+	return m.GetContext(context.Background(), id)
+}
+
+// GetContext is Get with request cancellation for durable stores.
+func (m *Manager) GetContext(ctx context.Context, id string) (Approval, error) {
 	if !m.usable() {
 		return Approval{}, ErrUnavailable
+	}
+	if m.store != nil {
+		return m.store.Get(ctx, id)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -206,9 +241,17 @@ func (m *Manager) Available() bool { return m.usable() }
 // ListSummaries returns defensive copies of every stored approval without the
 // review-field snapshot, in unspecified order. Callers that expose them must
 // sort and filter. A nil or unusable manager returns nil.
-func (m *Manager) ListSummaries() []Approval {
+func (m *Manager) ListSummaries() ([]Approval, error) {
+	return m.ListSummariesContext(context.Background())
+}
+
+// ListSummariesContext is ListSummaries with an error for durable stores.
+func (m *Manager) ListSummariesContext(ctx context.Context) ([]Approval, error) {
 	if !m.usable() {
-		return nil
+		return nil, ErrUnavailable
+	}
+	if m.store != nil {
+		return m.store.ListSummaries(ctx)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -216,16 +259,28 @@ func (m *Manager) ListSummaries() []Approval {
 	for _, rec := range m.approvals {
 		out = append(out, rec.summary())
 	}
-	return out
+	return out, nil
 }
 
 // Approve moves a pending approval to APPROVED.
 func (m *Manager) Approve(id string, reviewer Reviewer) (Approval, error) {
+	return m.ApproveContext(context.Background(), id, reviewer)
+}
+
+// ApproveContext is Approve with request cancellation for durable stores.
+func (m *Manager) ApproveContext(ctx context.Context, id string, reviewer Reviewer) (Approval, error) {
 	if !m.usable() {
 		return Approval{}, ErrUnavailable
 	}
 	if reviewer.IsZero() {
 		return Approval{}, ErrInvalidReviewer
+	}
+	if m.store != nil {
+		now, err := m.currentTime()
+		if err != nil {
+			return Approval{}, err
+		}
+		return m.store.Approve(ctx, id, reviewer, now)
 	}
 
 	m.mu.Lock()
@@ -258,11 +313,23 @@ func (m *Manager) Approve(id string, reviewer Reviewer) (Approval, error) {
 
 // Reject moves a pending approval to REJECTED.
 func (m *Manager) Reject(id string, reviewer Reviewer) (Approval, error) {
+	return m.RejectContext(context.Background(), id, reviewer)
+}
+
+// RejectContext is Reject with request cancellation for durable stores.
+func (m *Manager) RejectContext(ctx context.Context, id string, reviewer Reviewer) (Approval, error) {
 	if !m.usable() {
 		return Approval{}, ErrUnavailable
 	}
 	if reviewer.IsZero() {
 		return Approval{}, ErrInvalidReviewer
+	}
+	if m.store != nil {
+		now, err := m.currentTime()
+		if err != nil {
+			return Approval{}, err
+		}
+		return m.store.Reject(ctx, id, reviewer, now)
 	}
 
 	m.mu.Lock()
@@ -295,8 +362,20 @@ func (m *Manager) Reject(id string, reviewer Reviewer) (Approval, error) {
 
 // Expire moves a pending approval to EXPIRED once its deadline is reached.
 func (m *Manager) Expire(id string) (Approval, error) {
+	return m.ExpireContext(context.Background(), id)
+}
+
+// ExpireContext is Expire with request cancellation for durable stores.
+func (m *Manager) ExpireContext(ctx context.Context, id string) (Approval, error) {
 	if !m.usable() {
 		return Approval{}, ErrUnavailable
+	}
+	if m.store != nil {
+		now, err := m.currentTime()
+		if err != nil {
+			return Approval{}, err
+		}
+		return m.store.Expire(ctx, id, now)
 	}
 
 	m.mu.Lock()
@@ -324,8 +403,20 @@ func (m *Manager) Expire(id string) (Approval, error) {
 
 // Consume uses an APPROVED approval exactly once for the bound action.
 func (m *Manager) Consume(id string, action Action) (Approval, error) {
+	return m.ConsumeContext(context.Background(), id, action)
+}
+
+// ConsumeContext is Consume with request cancellation for durable stores.
+func (m *Manager) ConsumeContext(ctx context.Context, id string, action Action) (Approval, error) {
 	if !m.usable() {
 		return Approval{}, ErrUnavailable
+	}
+	if m.store != nil {
+		now, err := m.currentTime()
+		if err != nil {
+			return Approval{}, err
+		}
+		return m.store.Consume(ctx, id, action, now)
 	}
 
 	m.mu.Lock()

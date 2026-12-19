@@ -97,7 +97,9 @@ func OpenPostgres(ctx context.Context, cfg PostgresConfig) (*PostgresProvider, e
 	return newPostgresProvider(db, sqlQueryer{db: db}, cfg.QueryTimeout), nil
 }
 
-func openPostgresDB(ctx context.Context, cfg PostgresConfig) (*sql.DB, error) {
+// OpenSecurePostgres opens a hardened PostgreSQL pool without applying any
+// ownership-specific schema validation.
+func OpenSecurePostgres(ctx context.Context, cfg PostgresConfig) (*sql.DB, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrUnavailable)
 	}
@@ -146,7 +148,19 @@ func openPostgresDB(ctx context.Context, cfg PostgresConfig) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("%w: database connection failed", ErrUnavailable)
 	}
-	schemaCtx, schemaCancel := context.WithTimeout(ctx, cfg.ConnectTimeout)
+	return db, nil
+}
+
+func openPostgresDB(ctx context.Context, cfg PostgresConfig) (*sql.DB, error) {
+	db, err := OpenSecurePostgres(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	timeout := cfg.ConnectTimeout
+	if timeout == 0 {
+		timeout = defaultConnectTimeout
+	}
+	schemaCtx, schemaCancel := context.WithTimeout(ctx, timeout)
 	defer schemaCancel()
 	if err := validatePostgresSchema(schemaCtx, db); err != nil {
 		_ = db.Close()

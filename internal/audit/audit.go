@@ -1,5 +1,5 @@
-// Package audit implements SentinelAPI's in-memory, append-only, hash-chained
-// audit ledger.
+// Package audit implements SentinelAPI's append-only, hash-chained audit
+// ledger with in-memory and optional durable backends.
 //
 // The ledger records fixed, typed security events. It never accepts free-form
 // messages, request bodies, argument values, credentials or other sensitive
@@ -15,16 +15,16 @@
 // Appends and reads are safe for concurrent use, records are copied on read,
 // and the chain is verified from the fixed genesis hash. The ledger is only
 // tamper-EVIDENT: someone who can rewrite both the records and the head hash
-// they are compared against can construct a different valid chain. It provides
-// no durable storage, no protection against process compromise, and no
-// external anchoring. A caller that needs durability must persist each record
-// and its expected head through a separate trusted mechanism.
+// they are compared against can construct a different valid chain. Durable
+// backends persist records and head state, but this package provides no
+// external anchoring or protection against database-administrator compromise.
 //
 // This package does not import HTTP, authentication, authorization, policy,
 // registry or executor code. It records events; it does not decide them.
 package audit
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -43,6 +43,10 @@ type Config struct {
 	// Now supplies the trusted timestamp for appended records. It defaults to
 	// time.Now when nil. Tests may inject a fixed clock.
 	Now func() time.Time
+
+	// Backend, when non-nil, supplies durable append and read behavior. The
+	// in-memory fields are then unused.
+	Backend Backend
 }
 
 // Ledger is an append-only, concurrency-safe audit ledger. Obtain one from
@@ -51,18 +55,19 @@ type Ledger struct {
 	mu       sync.Mutex
 	capacity int
 	now      func() time.Time
+	backend  Backend
 	records  []Record
 }
 
 // New returns an empty Ledger.
 func New(c Config) (*Ledger, error) {
-	if c.Capacity <= 0 || c.Capacity > MaxCapacity {
+	if c.Backend == nil && (c.Capacity <= 0 || c.Capacity > MaxCapacity) {
 		return nil, fmt.Errorf("%w: capacity must be between 1 and %d", ErrInvalidConfig, MaxCapacity)
 	}
 	if c.Now == nil {
 		c.Now = time.Now
 	}
-	return &Ledger{capacity: c.Capacity, now: c.Now}, nil
+	return &Ledger{capacity: c.Capacity, now: c.Now, backend: c.Backend}, nil
 }
 
 // Append validates ev, timestamps it with the ledger clock and appends one
@@ -70,7 +75,21 @@ func New(c Config) (*Ledger, error) {
 // an event with missing, malformed or inappropriate metadata. On failure no
 // record is added.
 func (l *Ledger) Append(ev Event) (Record, error) {
-	if l == nil || l.now == nil {
+	return l.AppendContext(context.Background(), ev)
+}
+
+// AppendContext is Append with cancellation for durable backends.
+func (l *Ledger) AppendContext(ctx context.Context, ev Event) (Record, error) {
+	if l == nil {
+		return Record{}, ErrUnavailable
+	}
+	if l.backend != nil {
+		if !l.backend.Available() {
+			return Record{}, ErrUnavailable
+		}
+		return l.backend.AppendContext(ctx, ev)
+	}
+	if l.now == nil {
 		return Record{}, ErrUnavailable
 	}
 	if err := ev.Validate(); err != nil {
@@ -106,8 +125,12 @@ func (l *Ledger) Append(ev Event) (Record, error) {
 	return rec, nil
 }
 
-// Snapshot returns a copy of every record in append order.
+// Snapshot returns a copy of every record in append order. It is for the
+// in-memory backend; durable callers must use SnapshotContext.
 func (l *Ledger) Snapshot() []Record {
+	if l != nil && l.backend != nil {
+		panic("audit: durable ledger requires SnapshotContext")
+	}
 	if l == nil {
 		return nil
 	}
@@ -116,8 +139,23 @@ func (l *Ledger) Snapshot() []Record {
 	return append([]Record(nil), l.records...)
 }
 
+// SnapshotContext returns every record in append order for durable backends.
+func (l *Ledger) SnapshotContext(ctx context.Context) ([]Record, error) {
+	if l == nil {
+		return nil, ErrUnavailable
+	}
+	if l.backend != nil {
+		return l.backend.SnapshotContext(ctx)
+	}
+	return l.Snapshot(), nil
+}
+
 // Head returns a copy of the newest record. ok is false for an empty ledger.
+// It is for the in-memory backend; durable callers must use HeadContext.
 func (l *Ledger) Head() (Record, bool) {
+	if l != nil && l.backend != nil {
+		panic("audit: durable ledger requires HeadContext")
+	}
 	if l == nil {
 		return Record{}, false
 	}
@@ -129,14 +167,41 @@ func (l *Ledger) Head() (Record, bool) {
 	return l.records[len(l.records)-1], true
 }
 
-// Len returns the number of records.
+// HeadContext returns the newest durable record.
+func (l *Ledger) HeadContext(ctx context.Context) (Record, bool, error) {
+	if l == nil {
+		return Record{}, false, ErrUnavailable
+	}
+	if l.backend != nil {
+		return l.backend.HeadContext(ctx)
+	}
+	head, ok := l.Head()
+	return head, ok, nil
+}
+
+// Len returns the number of records. It is for the in-memory backend; durable
+// callers must use LenContext.
 func (l *Ledger) Len() int {
+	if l != nil && l.backend != nil {
+		panic("audit: durable ledger requires LenContext")
+	}
 	if l == nil {
 		return 0
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.records)
+}
+
+// LenContext returns the durable record count.
+func (l *Ledger) LenContext(ctx context.Context) (int, error) {
+	if l == nil {
+		return 0, ErrUnavailable
+	}
+	if l.backend != nil {
+		return l.backend.LenContext(ctx)
+	}
+	return l.Len(), nil
 }
 
 // Capacity returns the configured maximum number of records.
@@ -150,8 +215,16 @@ func (l *Ledger) Capacity() int {
 // Verify checks the ledger's sequence numbers, timestamps, event metadata,
 // previous hashes and record hashes.
 func (l *Ledger) Verify() error {
+	return l.VerifyContext(context.Background())
+}
+
+// VerifyContext checks the complete durable chain and its authoritative head.
+func (l *Ledger) VerifyContext(ctx context.Context) error {
 	if l == nil {
 		return ErrUnavailable
+	}
+	if l.backend != nil {
+		return l.backend.VerifyContext(ctx)
 	}
 	return Verify(l.Snapshot())
 }

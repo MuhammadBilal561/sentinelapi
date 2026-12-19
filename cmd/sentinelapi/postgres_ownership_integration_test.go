@@ -13,26 +13,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MuhammadBilal561/sentinelapi/internal/audit"
 	"github.com/MuhammadBilal561/sentinelapi/internal/ownership"
+	"github.com/MuhammadBilal561/sentinelapi/internal/persistence"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-func postgresIntegrationDSNs(t *testing.T) (adminDSN, runtimeDSN, writerDSN string) {
+func postgresIntegrationDSNs(t *testing.T) (adminDSN, runtimeDSN, writerDSN, approvalAuditDSN string) {
 	t.Helper()
 	adminDSN = os.Getenv("SENTINELAPI_POSTGRES_TEST_ADMIN_DSN")
 	runtimeDSN = os.Getenv("SENTINELAPI_POSTGRES_TEST_RUNTIME_DSN")
 	writerDSN = os.Getenv("SENTINELAPI_POSTGRES_TEST_WRITER_DSN")
-	if adminDSN == "" && runtimeDSN == "" && writerDSN == "" {
+	approvalAuditDSN = os.Getenv("SENTINELAPI_POSTGRES_TEST_APPROVAL_AUDIT_DSN")
+	if adminDSN == "" && runtimeDSN == "" && writerDSN == "" && approvalAuditDSN == "" {
 		if os.Getenv("CI") != "" {
 			t.Fatal("PostgreSQL integration DSNs are required in CI")
 		}
 		t.Skip("PostgreSQL integration DSNs are not set")
 	}
-	if adminDSN == "" || runtimeDSN == "" || writerDSN == "" {
+	if adminDSN == "" || runtimeDSN == "" || writerDSN == "" || approvalAuditDSN == "" {
 		t.Fatal("all PostgreSQL integration DSNs must be set")
 	}
-	return adminDSN, runtimeDSN, writerDSN
+	return adminDSN, runtimeDSN, writerDSN, approvalAuditDSN
 }
 
 func openIntegrationDB(t *testing.T, dsn string) *sql.DB {
@@ -217,6 +220,46 @@ func assertWriterRoleIsolation(t *testing.T, admin *sql.DB, role, database strin
 	}
 }
 
+func ensureApprovalAuditRole(t *testing.T, admin *sql.DB, approvalDSN string) string {
+	t.Helper()
+	u, err := url.Parse(approvalDSN)
+	if err != nil || u.User == nil {
+		t.Fatal("the approval/audit PostgreSQL DSN is invalid")
+	}
+	role := u.User.Username()
+	password, _ := u.User.Password()
+	database := strings.TrimPrefix(u.Path, "/")
+	if role == "" || password == "" || database == "" {
+		t.Fatal("the approval/audit PostgreSQL DSN must name a user, password and database")
+	}
+	var currentUser, currentDatabase string
+	if err := admin.QueryRow(`SELECT current_user, current_database()`).Scan(&currentUser, &currentDatabase); err != nil {
+		t.Fatal("cannot inspect the administrative PostgreSQL connection")
+	}
+	if role == currentUser || database != currentDatabase {
+		t.Fatal("the approval/audit role and database must be distinct from the administrative connection")
+	}
+	var exists bool
+	if err := admin.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, role).Scan(&exists); err != nil {
+		t.Fatal("cannot inspect the approval/audit role")
+	}
+	ident := quoteIdent(role)
+	attributes := ` WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD ` + quoteLiteral(password)
+	if exists {
+		adminExec(t, admin, "update approval role", `ALTER ROLE `+ident+attributes)
+	} else {
+		adminExec(t, admin, "create approval role", `CREATE ROLE `+ident+attributes)
+	}
+	adminExec(t, admin, "grant approval connect", `GRANT CONNECT ON DATABASE `+quoteIdent(database)+` TO `+ident)
+	adminExec(t, admin, "grant approval schema usage", `GRANT USAGE ON SCHEMA public TO `+ident)
+	adminExec(t, admin, "revoke approval table privileges", `REVOKE ALL PRIVILEGES ON public.approval_records, public.audit_events, public.audit_chain_head FROM `+ident)
+	adminExec(t, admin, "grant approval record read insert", `GRANT SELECT, INSERT ON public.approval_records TO `+ident)
+	adminExec(t, admin, "grant approval record update columns", `GRANT UPDATE (status, reviewer_id, consumed_at) ON public.approval_records TO `+ident)
+	adminExec(t, admin, "grant audit event read insert", `GRANT SELECT, INSERT ON public.audit_events TO `+ident)
+	adminExec(t, admin, "grant audit head read update", `GRANT SELECT, UPDATE ON public.audit_chain_head TO `+ident)
+	adminExec(t, admin, "revoke approval schema create", `REVOKE CREATE ON SCHEMA public FROM `+ident)
+	return role
+}
 func applyOwnershipMigration(t *testing.T, adminDSN string) {
 	t.Helper()
 	migration, err := os.ReadFile(filepath.Join(repoRoot(), "migrations", "0001_resource_ownership.sql"))
@@ -241,6 +284,23 @@ func applyOwnershipMigration(t *testing.T, adminDSN string) {
 	}
 }
 
+func applyDurableMigration(t *testing.T, adminDSN string) {
+	t.Helper()
+	migration, err := os.ReadFile(filepath.Join(repoRoot(), "migrations", "0002_durable_approval_audit.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, adminDSN)
+	if err != nil {
+		t.Fatal("cannot connect to the PostgreSQL test database for durable migration")
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.PgConn().Exec(ctx, string(migration)).ReadAll(); err != nil {
+		t.Fatal("cannot apply durable approval/audit migration")
+	}
+}
 func resetOwnership(t *testing.T, db *sql.DB) {
 	t.Helper()
 	if _, err := db.Exec(`TRUNCATE public.resource_ownership`); err != nil {
@@ -288,9 +348,11 @@ func openPostgresOwnership(t *testing.T, dsn string) *ownership.PostgresProvider
 const expectedOwnershipTableComment = "Authoritative resource-to-tenant ownership. updated_at is an absolute timestamp; clients should render it in UTC."
 
 func TestPostgresOwnershipIntegration(t *testing.T) {
-	adminDSN, runtimeDSN, writerDSN := postgresIntegrationDSNs(t)
+	adminDSN, runtimeDSN, writerDSN, approvalAuditDSN := postgresIntegrationDSNs(t)
 	db := openIntegrationDB(t, adminDSN)
 	applyOwnershipMigration(t, adminDSN)
+	applyDurableMigration(t, adminDSN)
+	_ = ensureApprovalAuditRole(t, db, approvalAuditDSN)
 	var tableComment sql.NullString
 	if err := db.QueryRow(`SELECT obj_description('public.resource_ownership'::regclass, 'pg_class')`).Scan(&tableComment); err != nil {
 		t.Fatal("cannot read the ownership table comment")
@@ -390,7 +452,11 @@ func TestPostgresOwnershipIntegration(t *testing.T) {
 		if status != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"OWNERSHIP_UNAVAILABLE"`) {
 			t.Fatalf("outage execute: %d %s", status, body)
 		}
-		if got := len(f.approvals.ListSummaries()); got != 0 {
+		stored, listErr := f.approvals.ListSummaries()
+		if listErr != nil {
+			t.Fatal(listErr)
+		}
+		if got := len(stored); got != 0 {
 			t.Fatalf("approvals created = %d, want 0", got)
 		}
 		if calls := f.spy.Calls(); calls != 0 {
@@ -562,6 +628,65 @@ func TestPostgresOwnershipIntegration(t *testing.T) {
 					t.Fatal("the ownership writer performed an operation outside its grants")
 				} else if state := sqlState(err); state != "42501" {
 					t.Fatalf("SQLSTATE = %s, want 42501", state)
+				}
+			})
+		}
+	})
+	t.Run("durable audit persistence and restart", func(t *testing.T) {
+		adminExec(t, db, "reset durable audit", `TRUNCATE public.audit_events`)
+		adminExec(t, db, "reset durable approvals", `TRUNCATE public.approval_records`)
+		adminExec(t, db, "reset durable head", `UPDATE public.audit_chain_head SET sequence = 0, hash = 'sha256:0000000000000000000000000000000000000000000000000000000000000000', updated_at = now() WHERE id = 1`)
+		openLedger := func() (*persistence.Store, *audit.Ledger) {
+			store, err := persistence.NewPostgresStore(context.Background(), ownership.PostgresConfig{DatabaseURL: approvalAuditDSN})
+			if err != nil {
+				t.Fatalf("cannot open durable store: %v", err)
+			}
+			ledger, err := audit.New(audit.Config{Backend: store})
+			if err != nil {
+				store.Close()
+				t.Fatal(err)
+			}
+			return store, ledger
+		}
+		store, ledger := openLedger()
+		event := audit.Event{
+			Type: audit.EventPolicyAllowed, AgentID: "support_bot", ToolName: "payments.refund",
+			ActionFingerprint: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+			ReasonCode:        audit.ReasonAllowed,
+		}
+		if _, err := ledger.AppendContext(context.Background(), event); err != nil {
+			t.Fatalf("durable append: %v", err)
+		}
+		if err := ledger.VerifyContext(context.Background()); err != nil {
+			t.Fatalf("durable verify: %v", err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		reopened, reopenedLedger := openLedger()
+		defer reopened.Close()
+		if err := reopenedLedger.VerifyContext(context.Background()); err != nil {
+			t.Fatalf("restart verify: %v", err)
+		}
+		head, ok, err := reopenedLedger.HeadContext(context.Background())
+		if err != nil || !ok || head.Sequence != 1 {
+			t.Fatalf("restart head = %+v, %v, %v", head, ok, err)
+		}
+		runtimeDB := openIntegrationDB(t, approvalAuditDSN)
+		fingerprint := "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+		for name, query := range map[string]string{
+			"consumed requires consumed_at": `INSERT INTO public.approval_records
+				(id,status,agent_id,tool_name,tool_version,tool_risk,tool_executor,fingerprint,created_at,expires_at,reviewer_id,consumed_at)
+				VALUES ('apr_00000000000000aa','CONSUMED','support_bot','payments.refund',1,'write','mock.payments','` + fingerprint + `',now(),now()+interval '1 minute','reviewer_1',NULL)`,
+			"pending forbids reviewer": `INSERT INTO public.approval_records
+				(id,status,agent_id,tool_name,tool_version,tool_risk,tool_executor,fingerprint,created_at,expires_at,reviewer_id,consumed_at)
+				VALUES ('apr_00000000000000bb','PENDING','support_bot','payments.refund',1,'write','mock.payments','` + fingerprint + `',now(),now()+interval '1 minute','reviewer_1',NULL)`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				if _, err := runtimeDB.Exec(query); err == nil {
+					t.Fatal("invalid approval state was accepted")
+				} else if state := sqlState(err); state != "23514" {
+					t.Fatalf("SQLSTATE = %s, want 23514", state)
 				}
 			})
 		}
