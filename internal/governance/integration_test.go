@@ -892,7 +892,11 @@ func TestTenantFieldSemantics(t *testing.T) {
 			if provider.Calls() != tc.wantCalls {
 				t.Fatalf("ownership calls = %d, want %d", provider.Calls(), tc.wantCalls)
 			}
-			if got := len(approvals.ListSummaries()); got != tc.wantStored {
+			stored, listErr := approvals.ListSummaries()
+			if listErr != nil {
+				t.Fatal(listErr)
+			}
+			if got := len(stored); got != tc.wantStored {
 				t.Fatalf("stored approvals = %d, want %d", got, tc.wantStored)
 			}
 			if spy.Calls() != 0 {
@@ -1048,7 +1052,11 @@ func TestOwnershipIndeterminateResultsFailClosed(t *testing.T) {
 				Arguments: map[string]any{"tenant_id": "t_acme", "order_id": "ord_1", "amount_cents": json.Number("500"), "reason": "x"},
 			})
 			requireCode(t, err, CodeOwnershipUnavailable)
-			if got := len(approvals.ListSummaries()); got != 0 {
+			stored, listErr := approvals.ListSummaries()
+			if listErr != nil {
+				t.Fatal(listErr)
+			}
+			if got := len(stored); got != 0 {
 				t.Fatalf("approvals created = %d, want 0", got)
 			}
 			if spy.Calls() != 0 {
@@ -1068,7 +1076,11 @@ func TestOwnershipDenialCreatesNoApproval(t *testing.T) {
 		Arguments: map[string]any{"tenant_id": "t_acme", "order_id": "ord_1", "amount_cents": json.Number("500"), "reason": "x"},
 	})
 	requireCode(t, err, CodeOwnershipDenied)
-	if got := len(approvals.ListSummaries()); got != 0 {
+	stored, listErr := approvals.ListSummaries()
+	if listErr != nil {
+		t.Fatal(listErr)
+	}
+	if got := len(stored); got != 0 {
 		t.Fatalf("approvals created = %d, want 0", got)
 	}
 	if spy.Calls() != 0 {
@@ -1189,7 +1201,11 @@ func TestOwnershipAuditFailurePreventsApprovalCreation(t *testing.T) {
 		Arguments: map[string]any{"tenant_id": "t_acme", "order_id": "ord_1", "amount_cents": json.Number("500"), "reason": "x"},
 	})
 	requireCode(t, err, CodeAuditUnavailable)
-	if got := len(approvals.ListSummaries()); got != 0 {
+	stored, listErr := approvals.ListSummaries()
+	if listErr != nil {
+		t.Fatal(listErr)
+	}
+	if got := len(stored); got != 0 {
 		t.Fatalf("approvals created = %d, want 0", got)
 	}
 	if spy.Calls() != 0 {

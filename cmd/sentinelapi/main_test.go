@@ -63,7 +63,7 @@ func TestRunFailsWhenAddressInUse(t *testing.T) {
 	code := run(context.Background(), envLookup(map[string]string{
 		"HTTP_ADDR": first, "TOOL_REGISTRY_PATH": exampleRegistryPath(),
 		"AGENT_CONFIG_PATH": validAgentsPath(t), "POLICY_CONFIG_PATH": validPolicyPath(t),
-		"REVIEWER_CONFIG_PATH": validReviewersPath(t), "RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
+		"REVIEWER_CONFIG_PATH": validReviewersPath(t), "APPROVAL_AUDIT_BACKEND": "memory", "RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
 	}), &stdout, &stderr)
 	if code != exitRuntime {
 		t.Fatalf("exit code = %d, want %d; logs: %s", code, exitRuntime, stdout.String())
@@ -185,11 +185,11 @@ func startServer(t *testing.T, addr string, shutdownTimeout time.Duration) (stri
 		// does not depend on the working directory.
 		done <- run(ctx, envLookup(map[string]string{
 			"HTTP_ADDR": addr, "SHUTDOWN_TIMEOUT": shutdownTimeout.String(),
-			"TOOL_REGISTRY_PATH":         exampleRegistryPath(),
-			"AGENT_CONFIG_PATH":          agentsPath,
-			"POLICY_CONFIG_PATH":         policyPath,
-			"REVIEWER_CONFIG_PATH":       validReviewersPath(t),
-			"RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
+			"TOOL_REGISTRY_PATH":     exampleRegistryPath(),
+			"AGENT_CONFIG_PATH":      agentsPath,
+			"POLICY_CONFIG_PATH":     policyPath,
+			"REVIEWER_CONFIG_PATH":   validReviewersPath(t),
+			"APPROVAL_AUDIT_BACKEND": "memory", "RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
 		}), out, errOut)
 	}()
 

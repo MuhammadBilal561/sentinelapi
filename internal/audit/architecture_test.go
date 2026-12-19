@@ -17,6 +17,7 @@ func TestAuditImportsStayNarrow(t *testing.T) {
 	const module = "github.com/MuhammadBilal561/sentinelapi/internal/"
 	allowed := map[string]bool{
 		module + "canonical": true,
+		"context":            true,
 		"crypto/sha256":      true,
 		"encoding/hex":       true,
 		"encoding/json":      true,

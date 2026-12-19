@@ -82,7 +82,7 @@ func mustFailStartup(t *testing.T, registryPath string) (stdout, stderr string, 
 		done <- run(context.Background(), envLookup(map[string]string{
 			"HTTP_ADDR": addr, "TOOL_REGISTRY_PATH": registryPath, "AGENT_CONFIG_PATH": agentsPath,
 			"POLICY_CONFIG_PATH": policyPath, "REVIEWER_CONFIG_PATH": validReviewersPath(t),
-			"RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
+			"APPROVAL_AUDIT_BACKEND": "memory", "RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
 		}), &out, &errOut)
 	}()
 	select {
@@ -217,7 +217,7 @@ func TestDefaultRegistryPathIsRelativeToWorkingDirectory(t *testing.T) {
 	env := map[string]string{
 		"HTTP_ADDR": addr, "AGENT_CONFIG_PATH": validAgentsPath(t),
 		"POLICY_CONFIG_PATH": validPolicyPath(t), "REVIEWER_CONFIG_PATH": validReviewersPath(t),
-		"RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
+		"APPROVAL_AUDIT_BACKEND": "memory", "RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
 	}
 
 	// From a directory without the example file, the default path fails closed.
@@ -251,7 +251,7 @@ func TestInvalidRegistryPathValueIsAConfigurationError(t *testing.T) {
 	code := run(context.Background(), envLookup(map[string]string{
 		"HTTP_ADDR": "127.0.0.1:0", "TOOL_REGISTRY_PATH": "tools\x00.json", "AGENT_CONFIG_PATH": validAgentsPath(t),
 		"POLICY_CONFIG_PATH": validPolicyPath(t), "REVIEWER_CONFIG_PATH": validReviewersPath(t),
-		"RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
+		"APPROVAL_AUDIT_BACKEND": "memory", "RESOURCE_OWNERSHIP_BACKEND": "static", "RESOURCE_OWNERSHIP_PATH": validOwnershipPath(t),
 	}), &out, &errOut)
 	if code != exitConfig || !strings.Contains(errOut.String(), "TOOL_REGISTRY_PATH") || out.String() != "" {
 		t.Fatalf("code=%d stderr=%q stdout=%q", code, errOut.String(), out.String())

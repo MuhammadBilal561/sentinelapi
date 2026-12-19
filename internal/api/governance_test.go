@@ -19,6 +19,10 @@ type fakeGovernor struct {
 }
 
 func (f *fakeGovernor) Evaluate(req governance.EvaluateRequest) (governance.Evaluation, error) {
+	return f.EvaluateContext(context.Background(), req)
+}
+
+func (f *fakeGovernor) EvaluateContext(ctx context.Context, req governance.EvaluateRequest) (governance.Evaluation, error) {
 	f.lastEval = req
 	return f.evaluation, f.err
 }

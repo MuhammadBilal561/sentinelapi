@@ -57,7 +57,10 @@ func TestListSummariesOmitsReviewDataAndReturnsCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := mgr.ListSummaries()
+	list, err := mgr.ListSummaries()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(list) != 1 || list[0].ID != created.ID {
 		t.Fatalf("list = %+v", list)
 	}

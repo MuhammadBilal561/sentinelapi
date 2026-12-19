@@ -38,21 +38,21 @@ func TestReviewerConfigPathValue(t *testing.T) {
 		strings.Repeat("a", 4096),
 	} {
 		cfg, err := Load(lookupExactly(map[string]string{
-			EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath, EnvReviewerConfigPath: p, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: testOwnershipConfigPath,
+			EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath, EnvReviewerConfigPath: p, EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: testOwnershipConfigPath,
 		}))
 		if err != nil || cfg.ReviewerConfigPath != p {
 			t.Errorf("path %.30q: %q, %v", p, cfg.ReviewerConfigPath, err)
 		}
 	}
 	cfg, err := Load(lookupExactly(map[string]string{
-		EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath, EnvReviewerConfigPath: "  reviewers.json  ", EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: testOwnershipConfigPath,
+		EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath, EnvReviewerConfigPath: "  reviewers.json  ", EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: testOwnershipConfigPath,
 	}))
 	if err != nil || cfg.ReviewerConfigPath != "reviewers.json" {
 		t.Errorf("surrounding space should be trimmed: %q, %v", cfg.ReviewerConfigPath, err)
 	}
 	for name, p := range map[string]string{"NUL byte": "reviewers\x00.json", "too long": strings.Repeat("a", 4097)} {
 		_, err := Load(lookupExactly(map[string]string{
-			EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath, EnvReviewerConfigPath: p, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: testOwnershipConfigPath,
+			EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: testPolicyConfigPath, EnvReviewerConfigPath: p, EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: testOwnershipConfigPath,
 		}))
 		if err == nil || !strings.Contains(err.Error(), EnvReviewerConfigPath) {
 			t.Errorf("%s: %v", name, err)

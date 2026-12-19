@@ -130,7 +130,7 @@ func toolCallHandler(kind callKind, reg *registry.Registry, authorizer *authz.Au
 			return
 		}
 		if kind == kindEvaluate {
-			evaluation, err := governor.Evaluate(governance.EvaluateRequest{
+			evaluation, err := governor.EvaluateContext(r.Context(), governance.EvaluateRequest{
 				Principal: principal,
 				ToolName:  tool.Name,
 				Arguments: env.Arguments,

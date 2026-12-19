@@ -26,6 +26,9 @@ const GenesisHash = HashPrefix +
 // this implementation.
 const hashDomain = "sentinelapi.audit.record.v2\x00"
 
+// HashRecord exposes the existing deterministic record hash.
+func HashRecord(rec Record) (string, error) { return hashRecord(rec) }
+
 func hashRecord(rec Record) (string, error) {
 	payload := map[string]any{
 		"sequence":           json.Number(strconv.FormatUint(rec.Sequence, 10)),

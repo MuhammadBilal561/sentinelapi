@@ -44,17 +44,17 @@ func TestPolicyConfigPathValue(t *testing.T) {
 		"policy.json", "/etc/sentinelapi/policy.json", `C:\sentinel\policy.json`, "path with spaces/policy.json",
 		strings.Repeat("a", 4096),
 	} {
-		cfg, err := Load(lookupExactly(map[string]string{EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: p, EnvReviewerConfigPath: testReviewerConfigPath, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: testOwnershipConfigPath}))
+		cfg, err := Load(lookupExactly(map[string]string{EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: p, EnvReviewerConfigPath: testReviewerConfigPath, EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: testOwnershipConfigPath}))
 		if err != nil || cfg.PolicyConfigPath != p {
 			t.Errorf("path %.30q: %q, %v", p, cfg.PolicyConfigPath, err)
 		}
 	}
-	cfg, err := Load(lookupExactly(map[string]string{EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: "  policy.json  ", EnvReviewerConfigPath: testReviewerConfigPath, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: testOwnershipConfigPath}))
+	cfg, err := Load(lookupExactly(map[string]string{EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: "  policy.json  ", EnvReviewerConfigPath: testReviewerConfigPath, EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: testOwnershipConfigPath}))
 	if err != nil || cfg.PolicyConfigPath != "policy.json" {
 		t.Errorf("surrounding space should be trimmed: %q, %v", cfg.PolicyConfigPath, err)
 	}
 	for name, p := range map[string]string{"NUL byte": "policy\x00.json", "too long": strings.Repeat("a", 4097)} {
-		_, err := Load(lookupExactly(map[string]string{EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: p, EnvReviewerConfigPath: testReviewerConfigPath, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: testOwnershipConfigPath}))
+		_, err := Load(lookupExactly(map[string]string{EnvAgentConfigPath: testAgentConfigPath, EnvPolicyConfigPath: p, EnvReviewerConfigPath: testReviewerConfigPath, EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic, EnvResourceOwnershipPath: testOwnershipConfigPath}))
 		if err == nil || !strings.Contains(err.Error(), EnvPolicyConfigPath) {
 			t.Errorf("%s: %v", name, err)
 		}

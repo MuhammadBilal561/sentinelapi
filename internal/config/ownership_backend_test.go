@@ -7,9 +7,10 @@ import (
 
 func ownershipBaseEnv() map[string]string {
 	return map[string]string{
-		EnvAgentConfigPath:    testAgentConfigPath,
-		EnvPolicyConfigPath:   testPolicyConfigPath,
-		EnvReviewerConfigPath: testReviewerConfigPath,
+		EnvAgentConfigPath:      testAgentConfigPath,
+		EnvPolicyConfigPath:     testPolicyConfigPath,
+		EnvReviewerConfigPath:   testReviewerConfigPath,
+		EnvApprovalAuditBackend: ApprovalAuditBackendMemory,
 	}
 }
 
@@ -48,7 +49,7 @@ func TestResourceOwnershipBackendSelection(t *testing.T) {
 		},
 		{
 			name:    "static requires path",
-			env:     map[string]string{EnvResourceOwnershipBackend: OwnershipBackendStatic},
+			env:     map[string]string{EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic},
 			wantErr: EnvResourceOwnershipPath,
 		},
 		{
@@ -77,8 +78,8 @@ func TestResourceOwnershipBackendSelection(t *testing.T) {
 		{
 			name: "static selected",
 			env: map[string]string{
-				EnvResourceOwnershipBackend: OwnershipBackendStatic,
-				EnvResourceOwnershipPath:    testOwnershipConfigPath,
+				EnvApprovalAuditBackend: ApprovalAuditBackendMemory, EnvResourceOwnershipBackend: OwnershipBackendStatic,
+				EnvResourceOwnershipPath: testOwnershipConfigPath,
 			},
 			check: func(c Config) bool {
 				return c.ResourceOwnershipBackend == OwnershipBackendStatic && c.ResourceOwnershipPath == testOwnershipConfigPath &&

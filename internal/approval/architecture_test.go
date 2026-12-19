@@ -22,6 +22,7 @@ func TestApprovalImportsStayNarrow(t *testing.T) {
 		module + "canonical": true,
 		module + "policy":    true,
 		module + "registry":  true,
+		"context":            true,
 		"crypto/rand":        true,
 		"crypto/sha256":      true,
 		"encoding/hex":       true,
