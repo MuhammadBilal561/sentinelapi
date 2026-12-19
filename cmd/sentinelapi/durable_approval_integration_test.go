@@ -1064,24 +1064,29 @@ func TestDurableStartupRejectsBadApprovalConstraint(t *testing.T) {
 	h := newDurableHarness(t)
 	h.reset(t)
 	var original string
-	if err := h.admin.QueryRow(`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'public.approval_records'::regclass AND conname = 'approval_records_state_ck'`).Scan(&original); err != nil {
-		t.Fatal(err)
+	var originalValidated bool
+	if err := h.admin.QueryRow(`SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conrelid = 'public.approval_records'::regclass AND conname = 'approval_records_state_ck'`).Scan(&original, &originalValidated); err != nil {
+		t.Fatal("the original approval state constraint is missing")
 	}
-	cases := []struct {
-		name string
-		ddl  func() string
-	}{
-		{"missing", func() string { return "" }},
-		{"unvalidated", func() string {
-			return `ALTER TABLE public.approval_records ADD CONSTRAINT approval_records_state_ck ` + original + ` NOT VALID`
-		}},
-		{"wrong definition", func() string {
-			return `ALTER TABLE public.approval_records ADD CONSTRAINT approval_records_state_ck CHECK (status IS NOT NULL)`
-		}},
+	if !originalValidated {
+		t.Fatal("the original approval state constraint is not validated")
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			defer func() {
+	requireOriginal := func(t *testing.T) {
+		t.Helper()
+		var definition string
+		var validated bool
+		if err := h.admin.QueryRow(`SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conrelid = 'public.approval_records'::regclass AND conname = 'approval_records_state_ck'`).Scan(&definition, &validated); err != nil {
+			t.Fatal("subtest does not start with the original approval state constraint")
+		}
+		if !validated || definition != original {
+			t.Fatal("subtest does not start with the validated original approval state constraint")
+		}
+	}
+
+	for _, name := range []string{"missing", "unvalidated", "wrong definition"} {
+		t.Run(name, func(t *testing.T) {
+			requireOriginal(t)
+			t.Cleanup(func() {
 				if _, err := h.admin.Exec(`ALTER TABLE public.approval_records DROP CONSTRAINT IF EXISTS approval_records_state_ck`); err != nil {
 					t.Errorf("cannot remove temporary state constraint: SQLSTATE %s", sqlState(err))
 					return
@@ -1090,14 +1095,45 @@ func TestDurableStartupRejectsBadApprovalConstraint(t *testing.T) {
 					t.Errorf("cannot restore state constraint: SQLSTATE %s", sqlState(err))
 					return
 				}
+				var definition string
 				var validated bool
-				if err := h.admin.QueryRow(`SELECT convalidated FROM pg_constraint WHERE conrelid = 'public.approval_records'::regclass AND conname = 'approval_records_state_ck'`).Scan(&validated); err != nil || !validated {
-					t.Errorf("restored state constraint is missing or not validated")
+				if err := h.admin.QueryRow(`SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conrelid = 'public.approval_records'::regclass AND conname = 'approval_records_state_ck'`).Scan(&definition, &validated); err != nil {
+					t.Errorf("restored state constraint cannot be inspected")
+					return
 				}
-			}()
-			if ddl := tc.ddl(); ddl != "" {
-				adminExec(t, h.admin, "install bad state constraint", ddl)
+				if !validated || definition != original {
+					t.Errorf("restored state constraint is not the validated original definition")
+				}
+			})
+
+			if _, err := h.admin.Exec(`ALTER TABLE public.approval_records DROP CONSTRAINT approval_records_state_ck`); err != nil {
+				t.Fatalf("cannot drop original state constraint: SQLSTATE %s", sqlState(err))
 			}
+
+			switch name {
+			case "missing":
+				var count int
+				if err := h.admin.QueryRow(`SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.approval_records'::regclass AND conname = 'approval_records_state_ck'`).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("missing fixture constraint count = %d, %v", count, err)
+				}
+			case "unvalidated":
+				if _, err := h.admin.Exec(`ALTER TABLE public.approval_records ADD CONSTRAINT approval_records_state_ck ` + original + ` NOT VALID`); err != nil {
+					t.Fatalf("cannot install NOT VALID fixture: SQLSTATE %s", sqlState(err))
+				}
+				var validated bool
+				if err := h.admin.QueryRow(`SELECT convalidated FROM pg_constraint WHERE conrelid = 'public.approval_records'::regclass AND conname = 'approval_records_state_ck'`).Scan(&validated); err != nil || validated {
+					t.Fatalf("NOT VALID fixture is missing or validated: %v, %v", validated, err)
+				}
+			case "wrong definition":
+				if _, err := h.admin.Exec(`ALTER TABLE public.approval_records ADD CONSTRAINT approval_records_state_ck CHECK (status IS NOT NULL)`); err != nil {
+					t.Fatalf("cannot install wrong-definition fixture: SQLSTATE %s", sqlState(err))
+				}
+				var definition string
+				if err := h.admin.QueryRow(`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'public.approval_records'::regclass AND conname = 'approval_records_state_ck'`).Scan(&definition); err != nil || definition == original {
+					t.Fatalf("wrong-definition fixture was not installed: %q, %v", definition, err)
+				}
+			}
+
 			store, err := persistence.NewPostgresStore(context.Background(), ownership.PostgresConfig{DatabaseURL: h.dsn})
 			if err == nil {
 				store.Close()
@@ -1106,7 +1142,6 @@ func TestDurableStartupRejectsBadApprovalConstraint(t *testing.T) {
 		})
 	}
 }
-
 func TestDurableReviewDataPreservesExactNumbers(t *testing.T) {
 	h := newDurableHarness(t)
 	h.reset(t)
