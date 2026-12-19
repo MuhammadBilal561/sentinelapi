@@ -434,19 +434,32 @@ func sameApproval(a, b approval.Approval) bool {
 
 func installDurableFailpoints(t *testing.T, admin *sql.DB) {
 	t.Helper()
+	t.Cleanup(func() {
+		adminExec(t, admin, "cleanup approval trigger", `DROP TRIGGER IF EXISTS m55_approval_guard ON public.approval_records`)
+		adminExec(t, admin, "cleanup audit trigger", `DROP TRIGGER IF EXISTS m55_audit_guard ON public.audit_events`)
+		adminExec(t, admin, "cleanup head trigger", `DROP TRIGGER IF EXISTS m55_head_guard ON public.audit_chain_head`)
+		adminExec(t, admin, "cleanup functions", `DROP FUNCTION IF EXISTS public.m55_approval_guard(), public.m55_audit_guard(), public.m55_head_guard(), public.m55_should_fail(text)`)
+		adminExec(t, admin, "cleanup failpoint table", `DROP TABLE IF EXISTS public.m55_failpoints`)
+		adminExec(t, admin, "cleanup failpoint hit sequence", `DROP SEQUENCE IF EXISTS public.m55_failpoint_hit_seq`)
+	})
 	adminExec(t, admin, "drop failpoint trigger", `DROP TRIGGER IF EXISTS m55_approval_guard ON public.approval_records`)
 	adminExec(t, admin, "drop audit failpoint trigger", `DROP TRIGGER IF EXISTS m55_audit_guard ON public.audit_events`)
 	adminExec(t, admin, "drop head failpoint trigger", `DROP TRIGGER IF EXISTS m55_head_guard ON public.audit_chain_head`)
 	adminExec(t, admin, "drop failpoint functions", `DROP FUNCTION IF EXISTS public.m55_approval_guard(), public.m55_audit_guard(), public.m55_head_guard(), public.m55_should_fail(text)`)
 	adminExec(t, admin, "drop failpoint table", `DROP TABLE IF EXISTS public.m55_failpoints`)
-	adminExec(t, admin, "create failpoint table", `CREATE TABLE public.m55_failpoints (fail_key text PRIMARY KEY, hits integer NOT NULL DEFAULT 0)`)
+	adminExec(t, admin, "drop failpoint hit sequence", `DROP SEQUENCE IF EXISTS public.m55_failpoint_hit_seq`)
+	adminExec(t, admin, "create failpoint table", `CREATE TABLE public.m55_failpoints (fail_key text PRIMARY KEY)`)
+	adminExec(t, admin, "create failpoint hit sequence", `CREATE SEQUENCE public.m55_failpoint_hit_seq`)
 	adminExec(t, admin, "create failpoint helper", `CREATE FUNCTION public.m55_should_fail(requested_key text) RETURNS boolean
-		LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
-		WITH matched AS (
-			UPDATE public.m55_failpoints SET hits = hits + 1
-			WHERE fail_key = requested_key RETURNING 1
-		)
-		SELECT EXISTS (SELECT 1 FROM matched)
+		LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+		DECLARE matched boolean;
+		BEGIN
+			SELECT EXISTS (SELECT 1 FROM public.m55_failpoints WHERE fail_key = requested_key) INTO matched;
+			IF matched THEN
+				PERFORM nextval('public.m55_failpoint_hit_seq');
+			END IF;
+			RETURN matched;
+		END
 	$$`)
 	adminExec(t, admin, "create approval failpoint guard", `CREATE FUNCTION public.m55_approval_guard() RETURNS trigger
 		LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
@@ -482,18 +495,17 @@ func installDurableFailpoints(t *testing.T, admin *sql.DB) {
 	adminExec(t, admin, "create approval failpoint trigger", `CREATE TRIGGER m55_approval_guard BEFORE INSERT OR UPDATE ON public.approval_records FOR EACH ROW EXECUTE FUNCTION public.m55_approval_guard()`)
 	adminExec(t, admin, "create audit failpoint trigger", `CREATE TRIGGER m55_audit_guard BEFORE INSERT ON public.audit_events FOR EACH ROW EXECUTE FUNCTION public.m55_audit_guard()`)
 	adminExec(t, admin, "create head failpoint trigger", `CREATE TRIGGER m55_head_guard BEFORE UPDATE ON public.audit_chain_head FOR EACH ROW EXECUTE FUNCTION public.m55_head_guard()`)
-	t.Cleanup(func() {
-		adminExec(t, admin, "cleanup approval trigger", `DROP TRIGGER IF EXISTS m55_approval_guard ON public.approval_records`)
-		adminExec(t, admin, "cleanup audit trigger", `DROP TRIGGER IF EXISTS m55_audit_guard ON public.audit_events`)
-		adminExec(t, admin, "cleanup head trigger", `DROP TRIGGER IF EXISTS m55_head_guard ON public.audit_chain_head`)
-		adminExec(t, admin, "cleanup functions", `DROP FUNCTION IF EXISTS public.m55_approval_guard(), public.m55_audit_guard(), public.m55_head_guard(), public.m55_should_fail(text)`)
-		adminExec(t, admin, "cleanup failpoint table", `DROP TABLE IF EXISTS public.m55_failpoints`)
-	})
+
 }
 
+func failpointHitCount(admin *sql.DB) (int64, error) {
+	var count int64
+	err := admin.QueryRow(`SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM public.m55_failpoint_hit_seq`).Scan(&count)
+	return count, err
+}
 func setDurableFailpoint(t *testing.T, admin *sql.DB, key string) func() {
 	t.Helper()
-	adminExec(t, admin, "enable failpoint", `INSERT INTO public.m55_failpoints (fail_key) VALUES ($1) ON CONFLICT (fail_key) DO UPDATE SET hits = 0`, key)
+	adminExec(t, admin, "enable failpoint", `INSERT INTO public.m55_failpoints (fail_key) VALUES ($1) ON CONFLICT (fail_key) DO NOTHING`, key)
 	return func() {
 		adminExec(t, admin, "disable failpoint", `DELETE FROM public.m55_failpoints WHERE fail_key = $1`, key)
 	}
@@ -520,14 +532,17 @@ func TestDurableTransactionFailureRollback(t *testing.T) {
 				mgr, _, store := h.open(t, clock)
 				defer store.Close()
 				seq, hash, count := h.auditState(t)
+				beforeHits, hitErr := failpointHitCount(h.admin)
+				if hitErr != nil {
+					t.Fatal(hitErr)
+				}
 				disable := setDurableFailpoint(t, h.admin, key)
 				_, err := mgr.Create(h.request(0))
-				var hits int
-				if scanErr := h.admin.QueryRow(`SELECT hits FROM public.m55_failpoints WHERE fail_key = $1`, key).Scan(&hits); scanErr != nil || hits != 1 {
-					disable()
-					t.Fatalf("failpoint hits = %d, %v; want 1", hits, scanErr)
-				}
+				afterHits, hitErr := failpointHitCount(h.admin)
 				disable()
+				if hitErr != nil || afterHits-beforeHits != 1 {
+					t.Fatalf("failpoint hits = %d, %v; want 1", afterHits-beforeHits, hitErr)
+				}
 				if err == nil {
 					t.Fatal("create unexpectedly succeeded")
 				}
@@ -618,14 +633,17 @@ func TestDurableTransactionFailureRollback(t *testing.T) {
 				if kind == "audit_insert" {
 					key += ":" + a.ID + ":" + tc.event
 				}
+				beforeHits, hitErr := failpointHitCount(h.admin)
+				if hitErr != nil {
+					t.Fatal(hitErr)
+				}
 				disable := setDurableFailpoint(t, h.admin, key)
 				err := tc.op(mgr, a)
-				var hits int
-				if scanErr := h.admin.QueryRow(`SELECT hits FROM public.m55_failpoints WHERE fail_key = $1`, key).Scan(&hits); scanErr != nil || hits != 1 {
-					disable()
-					t.Fatalf("failpoint hits = %d, %v; want 1", hits, scanErr)
-				}
+				afterHits, hitErr := failpointHitCount(h.admin)
 				disable()
+				if hitErr != nil || afterHits-beforeHits != 1 {
+					t.Fatalf("failpoint hits = %d, %v; want 1", afterHits-beforeHits, hitErr)
+				}
 				if err == nil {
 					t.Fatal("operation unexpectedly succeeded")
 				}
@@ -1063,8 +1081,20 @@ func TestDurableStartupRejectsBadApprovalConstraint(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			adminExec(t, h.admin, "drop state constraint", `ALTER TABLE public.approval_records DROP CONSTRAINT approval_records_state_ck`)
-			defer adminExec(t, h.admin, "restore state constraint", `ALTER TABLE public.approval_records ADD CONSTRAINT approval_records_state_ck `+original)
+			defer func() {
+				if _, err := h.admin.Exec(`ALTER TABLE public.approval_records DROP CONSTRAINT IF EXISTS approval_records_state_ck`); err != nil {
+					t.Errorf("cannot remove temporary state constraint: SQLSTATE %s", sqlState(err))
+					return
+				}
+				if _, err := h.admin.Exec(`ALTER TABLE public.approval_records ADD CONSTRAINT approval_records_state_ck ` + original); err != nil {
+					t.Errorf("cannot restore state constraint: SQLSTATE %s", sqlState(err))
+					return
+				}
+				var validated bool
+				if err := h.admin.QueryRow(`SELECT convalidated FROM pg_constraint WHERE conrelid = 'public.approval_records'::regclass AND conname = 'approval_records_state_ck'`).Scan(&validated); err != nil || !validated {
+					t.Errorf("restored state constraint is missing or not validated")
+				}
+			}()
 			if ddl := tc.ddl(); ddl != "" {
 				adminExec(t, h.admin, "install bad state constraint", ddl)
 			}
