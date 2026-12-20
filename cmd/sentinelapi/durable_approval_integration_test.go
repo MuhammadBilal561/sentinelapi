@@ -426,7 +426,7 @@ func TestDurableConcurrentAuditAppends(t *testing.T) {
 func sameApproval(a, b approval.Approval) bool {
 	return a.ID == b.ID && a.Status == b.Status && a.AgentID == b.AgentID &&
 		a.ToolName == b.ToolName && a.ToolVersion == b.ToolVersion && a.ToolRisk == b.ToolRisk &&
-		a.ToolExecutor == b.ToolExecutor && a.Fingerprint == b.Fingerprint &&
+		a.ToolExecutor == b.ToolExecutor && a.Fingerprint == b.Fingerprint && a.BindingFingerprint == b.BindingFingerprint &&
 		reflect.DeepEqual(a.ReviewData, b.ReviewData) &&
 		a.CreatedAt.Equal(b.CreatedAt) && a.ExpiresAt.Equal(b.ExpiresAt) &&
 		a.ReviewerID == b.ReviewerID && a.ConsumedAt.Equal(b.ConsumedAt)
@@ -1208,4 +1208,266 @@ func TestDurableReviewDataPreservesExactNumbers(t *testing.T) {
 	if strings.Contains(stored, "do-not-store") || strings.Contains(stored, "secret_unreviewed") {
 		t.Fatalf("unreviewed arguments were persisted: %s", stored)
 	}
+}
+
+func TestDurableApprovalBindingPersistence(t *testing.T) {
+	h := newDurableHarness(t)
+	h.reset(t)
+	clock := newDurableClock()
+	mgr, _, store := h.open(t, clock)
+	defer store.Close()
+	authorizationBinding := approval.AuthorizationBinding{
+		ToolName: h.tool.Name, AuthorizedTenant: "t_acme", PolicyTenantField: "tenant_id",
+		PolicyOutcome: policy.OutcomeRequireApproval,
+		Resource:      approval.ResourceBinding{Mode: approval.ResourceOwned, Type: "order", IDField: "order_id", TenantField: "tenant_id"},
+	}
+	binding, err := approval.ComputeBindingFingerprint(authorizationBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := approval.Action{Principal: h.principal, Tool: h.tool, Arguments: h.args()}
+	fingerprint, err := approval.ComputeFingerprint(action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeApproval := func(id string, binding approval.BindingFingerprint) approval.Approval {
+		return approval.Approval{
+			ID: id, Status: approval.Pending, AgentID: h.principal.AgentID(),
+			ToolName: h.tool.Name, ToolVersion: h.tool.Version, ToolRisk: h.tool.Risk,
+			ToolExecutor: h.tool.Executor, Fingerprint: fingerprint,
+			BindingFingerprint: binding, ReviewData: map[string]any{"order_id": "ord_1"},
+			CreatedAt: clock.Now(), ExpiresAt: clock.Now().Add(time.Minute),
+		}
+	}
+
+	valid := makeApproval(fmt.Sprintf("apr_%016x", time.Now().UnixNano()), binding)
+	if _, err := store.Create(context.Background(), valid, approval.EventFor(valid, audit.EventApprovalRequested, "")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Get(context.Background(), valid.ID)
+	if err != nil || got.BindingFingerprint != binding {
+		t.Fatalf("valid binding round-trip = %q, %v", got.BindingFingerprint, err)
+	}
+	reviewer, _ := approval.NewReviewer("reviewer_1")
+	if _, err := mgr.Approve(valid.ID, reviewer); err != nil {
+		t.Fatal(err)
+	}
+	changedBinding := authorizationBinding
+	changedBinding.AuthorizedTenant = "t_other"
+	seqBefore, hashBefore, countBefore := h.auditState(t)
+	if _, err := mgr.ConsumeContextBound(context.Background(), valid.ID, action, changedBinding); !errors.Is(err, approval.ErrFingerprintMismatch) {
+		t.Fatalf("changed binding error = %v", err)
+	}
+	if stored, _ := mgr.Get(valid.ID); stored.Status != approval.Approved {
+		t.Fatalf("changed binding status = %s", stored.Status)
+	}
+	seqAfter, hashAfter, countAfter := h.auditState(t)
+	if seqAfter != seqBefore || hashAfter != hashBefore || countAfter != countBefore {
+		t.Fatalf("binding mismatch changed audit state: %d/%s/%d -> %d/%s/%d", seqBefore, hashBefore, countBefore, seqAfter, hashAfter, countAfter)
+	}
+	var consumedAfter int
+	if err := h.admin.QueryRow(`SELECT count(*) FROM public.audit_events WHERE type = 'approval.consumed' AND approval_id = $1`, valid.ID).Scan(&consumedAfter); err != nil || consumedAfter != 0 {
+		t.Fatalf("consumed events after mismatch = %d, %v", consumedAfter, err)
+	}
+	if _, err := mgr.ConsumeContextBound(context.Background(), valid.ID, action, authorizationBinding); err != nil {
+		t.Fatalf("matching bound consume: %v", err)
+	}
+
+	legacy := makeApproval(fmt.Sprintf("apr_%016x", time.Now().UnixNano()+1), "")
+	if _, err := store.Create(context.Background(), legacy, approval.EventFor(legacy, audit.EventApprovalRequested, "")); err != nil {
+		t.Fatal(err)
+	}
+	got, err = store.Get(context.Background(), legacy.ID)
+	if err != nil || got.BindingFingerprint != "" {
+		t.Fatalf("legacy binding round-trip = %q, %v", got.BindingFingerprint, err)
+	}
+	if _, err := mgr.Approve(legacy.ID, reviewer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ConsumeContextBound(context.Background(), legacy.ID, action, authorizationBinding); !errors.Is(err, approval.ErrFingerprintMismatch) {
+		t.Fatalf("legacy bound consume error = %v", err)
+	}
+
+	malformed := makeApproval(fmt.Sprintf("apr_%016x", time.Now().UnixNano()+2), "sha256:bad")
+	if _, err := store.Create(context.Background(), malformed, approval.EventFor(malformed, audit.EventApprovalRequested, "")); err == nil {
+		t.Fatal("malformed binding was persisted")
+	}
+	if _, err := store.Get(context.Background(), malformed.ID); !errors.Is(err, approval.ErrNotFound) {
+		t.Fatalf("malformed approval lookup = %v, want ErrNotFound", err)
+	}
+}
+
+func TestDurableStartupRejectsBadBindingSchema(t *testing.T) {
+	h := newDurableHarness(t)
+	h.reset(t)
+	var original string
+	if err := h.admin.QueryRow(`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'public.approval_records'::regclass AND conname = 'approval_records_binding_fingerprint_ck'`).Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T)
+	}{
+		{"missing column", func(t *testing.T) {
+			if _, err := h.admin.Exec(`ALTER TABLE public.approval_records DROP CONSTRAINT approval_records_binding_fingerprint_ck`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.admin.Exec(`ALTER TABLE public.approval_records DROP COLUMN binding_fingerprint`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"missing constraint", func(t *testing.T) {
+			if _, err := h.admin.Exec(`ALTER TABLE public.approval_records DROP CONSTRAINT approval_records_binding_fingerprint_ck`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"unvalidated constraint", func(t *testing.T) {
+			if _, err := h.admin.Exec(`ALTER TABLE public.approval_records DROP CONSTRAINT approval_records_binding_fingerprint_ck`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.admin.Exec(`ALTER TABLE public.approval_records ADD CONSTRAINT approval_records_binding_fingerprint_ck ` + original + ` NOT VALID`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"wrong column", func(t *testing.T) {
+			if _, err := h.admin.Exec(`ALTER TABLE public.approval_records DROP CONSTRAINT approval_records_binding_fingerprint_ck`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.admin.Exec(`ALTER TABLE public.approval_records ADD CONSTRAINT approval_records_binding_fingerprint_ck CHECK (agent_id IS NULL OR agent_id ~ '^sha256:[0-9a-f]{64}$')`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"probe-evading constraint", func(t *testing.T) {
+			if _, err := h.admin.Exec(`ALTER TABLE public.approval_records DROP CONSTRAINT approval_records_binding_fingerprint_ck`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.admin.Exec(`ALTER TABLE public.approval_records ADD CONSTRAINT approval_records_binding_fingerprint_ck CHECK (binding_fingerprint IS NULL OR binding_fingerprint = 'sha256:' || repeat('0', 64) OR binding_fingerprint = 'sha256:' || repeat('a', 63) || 'A')`); err != nil {
+				t.Fatal(err)
+			}
+		}}, {"incorrect constraint", func(t *testing.T) {
+			if _, err := h.admin.Exec(`ALTER TABLE public.approval_records DROP CONSTRAINT approval_records_binding_fingerprint_ck`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.admin.Exec(`ALTER TABLE public.approval_records ADD CONSTRAINT approval_records_binding_fingerprint_ck CHECK (binding_fingerprint IS NULL OR (binding_fingerprint LIKE '%sha256:%' AND binding_fingerprint ~ '[0-9a-f]{64}'))`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() {
+				if _, err := h.admin.Exec(`ALTER TABLE public.approval_records DROP CONSTRAINT IF EXISTS approval_records_binding_fingerprint_ck`); err != nil {
+					t.Errorf("cannot remove temporary binding constraint: SQLSTATE %s", sqlState(err))
+					return
+				}
+				if _, err := h.admin.Exec(`ALTER TABLE public.approval_records ADD COLUMN IF NOT EXISTS binding_fingerprint text`); err != nil {
+					t.Errorf("cannot restore binding column: SQLSTATE %s", sqlState(err))
+					return
+				}
+				if _, err := h.admin.Exec(`ALTER TABLE public.approval_records ADD CONSTRAINT approval_records_binding_fingerprint_ck ` + original); err != nil {
+					t.Errorf("cannot restore binding constraint: SQLSTATE %s", sqlState(err))
+					return
+				}
+			})
+			tc.mutate(t)
+			store, err := persistence.NewPostgresStore(context.Background(), ownership.PostgresConfig{DatabaseURL: h.dsn})
+			if err == nil {
+				store.Close()
+				t.Fatal("startup accepted invalid binding schema")
+			}
+		})
+	}
+}
+
+func durableBindingForTool(t *testing.T, tool registry.ToolInfo, tenant, field string) approval.AuthorizationBinding {
+	t.Helper()
+	return approval.AuthorizationBinding{
+		ToolName: tool.Name, AuthorizedTenant: tenant, PolicyTenantField: field,
+		PolicyOutcome: policy.OutcomeRequireApproval,
+		Resource: approval.ResourceBinding{
+			Mode: approval.ResourceMode(tool.Resource.Mode), Type: tool.Resource.Type,
+			IDField: tool.Resource.IDField, TenantField: tool.Resource.TenantField,
+		},
+	}
+}
+
+func TestDurableBoundLifecycleRegressions(t *testing.T) {
+	h := newDurableHarness(t)
+	h.reset(t)
+	clock := newDurableClock()
+	mgr, _, store := h.open(t, clock)
+	defer store.Close()
+	reviewer, _ := approval.NewReviewer("reviewer_1")
+	binding := durableBindingForTool(t, h.tool, "t_acme", "tenant_id")
+	action := approval.Action{Principal: h.principal, Tool: h.tool, Arguments: h.args()}
+	createApproved := func(t *testing.T, ttl time.Duration) approval.Approval {
+		t.Helper()
+		created, err := mgr.Create(approval.Request{
+			Decision: policy.Decision{Outcome: policy.OutcomeRequireApproval, Reason: policy.ReasonApprovalRequired},
+			Action:   action, TTL: ttl, Binding: &binding,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.Approve(created.ID, reviewer); err != nil {
+			t.Fatal(err)
+		}
+		return created
+	}
+	assertFailedConsume := func(t *testing.T, id string, before int64, want error) {
+		t.Helper()
+		stored, err := mgr.Get(id)
+		if err != nil || stored.Status != approval.Approved {
+			t.Fatalf("status = %s, %v", stored.Status, err)
+		}
+		after, _, _ := h.auditState(t)
+		if after != before {
+			t.Fatalf("audit sequence advanced: %d -> %d", before, after)
+		}
+		var consumed int
+		if err := h.admin.QueryRow(`SELECT count(*) FROM public.audit_events WHERE type = 'approval.consumed' AND approval_id = $1`, id).Scan(&consumed); err != nil || consumed != 0 {
+			t.Fatalf("consumed events = %d, %v", consumed, err)
+		}
+	}
+
+	t.Run("action mismatch", func(t *testing.T) {
+		created := createApproved(t, 0)
+		before, _, _ := h.auditState(t)
+		changed := action
+		changed.Arguments = h.args()
+		changed.Arguments["reason"] = "different"
+		if _, err := mgr.ConsumeContextBound(context.Background(), created.ID, changed, binding); !errors.Is(err, approval.ErrFingerprintMismatch) {
+			t.Fatal(err)
+		}
+		assertFailedConsume(t, created.ID, before, approval.ErrFingerprintMismatch)
+	})
+
+	t.Run("unbound API cannot consume bound approval", func(t *testing.T) {
+		created := createApproved(t, 0)
+		before, _, _ := h.auditState(t)
+		if _, err := mgr.ConsumeContext(context.Background(), created.ID, action); !errors.Is(err, approval.ErrFingerprintMismatch) {
+			t.Fatal(err)
+		}
+		assertFailedConsume(t, created.ID, before, approval.ErrFingerprintMismatch)
+	})
+
+	t.Run("second consumption rejected", func(t *testing.T) {
+		created := createApproved(t, 0)
+		if _, err := mgr.ConsumeContextBound(context.Background(), created.ID, action, binding); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.ConsumeContextBound(context.Background(), created.ID, action, binding); !errors.Is(err, approval.ErrConsumed) {
+			t.Fatalf("error = %v, want ErrConsumed", err)
+		}
+	})
+
+	t.Run("expired approved approval", func(t *testing.T) {
+		created := createApproved(t, time.Minute)
+		clock.Advance(time.Minute)
+		before, _, _ := h.auditState(t)
+		if _, err := mgr.ConsumeContextBound(context.Background(), created.ID, action, binding); !errors.Is(err, approval.ErrExpired) {
+			t.Fatalf("error = %v, want ErrExpired", err)
+		}
+		assertFailedConsume(t, created.ID, before, approval.ErrExpired)
+	})
 }

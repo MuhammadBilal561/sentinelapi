@@ -84,6 +84,42 @@ func TestEvaluateReadWriteAndTenantDecisions(t *testing.T) {
 	}
 }
 
+func TestEvaluateCarriesEffectiveTenantField(t *testing.T) {
+	e := testEngine(t)
+	reader := principalFor(t, "reader_bot", 1)
+	cases := []struct {
+		name  string
+		input Input
+		want  string
+	}{
+		{"allow", Input{Principal: reader, Tool: readTool(), Arguments: map[string]any{"tenant_id": "t_demo"}}, "tenant_id"},
+		{"require approval", Input{Principal: principalFor(t, "support_bot", 2), Tool: writeTool(), Arguments: map[string]any{"tenant_id": "t_demo"}}, "tenant_id"},
+		{"tenant denied", Input{Principal: reader, Tool: readTool(), Arguments: map[string]any{"tenant_id": "t_other"}}, "tenant_id"},
+		{"nil arguments", Input{Principal: reader, Tool: readTool()}, "tenant_id"},
+		{"unmapped tool", Input{Principal: reader, Tool: registry.ToolInfo{Name: "other.tool", Risk: registry.RiskRead}, Arguments: map[string]any{"tenant_id": "t_demo"}}, ""},
+		{"unconfigured agent", Input{Principal: principalFor(t, "other_bot", 3), Tool: readTool(), Arguments: map[string]any{"tenant_id": "t_demo"}}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := e.Evaluate(tc.input).TenantField; got != tc.want {
+				t.Fatalf("TenantField = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	custom, err := New(Config{
+		Version:          1,
+		ToolTenantFields: []ToolTenantField{{ToolName: "orders.lookup", Field: "account_tenant"}},
+		Agents:           []AgentPolicy{{AgentID: "reader_bot", AllowedTenants: []string{"t_demo"}}},
+	}, exampleTools(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := custom.Evaluate(Input{Principal: reader, Tool: readTool(), Arguments: map[string]any{"account_tenant": "t_demo"}})
+	if got.TenantField != "account_tenant" || got.Outcome != OutcomeAllow {
+		t.Fatalf("custom evaluation = %+v", got)
+	}
+}
 func TestEvaluateIdentityToolAndRiskFailClosed(t *testing.T) {
 	e := testEngine(t)
 	reader := principalFor(t, "reader_bot", 1)
@@ -248,7 +284,7 @@ func TestEvaluateIsDeterministic(t *testing.T) {
 	e := testEngine(t)
 	reader := principalFor(t, "reader_bot", 1)
 	in := Input{Principal: reader, Tool: readTool(), Arguments: map[string]any{"tenant_id": "t_demo"}}
-	want := Decision{Outcome: OutcomeAllow, Reason: ReasonAllowed, TenantID: "t_demo"}
+	want := Decision{Outcome: OutcomeAllow, Reason: ReasonAllowed, TenantID: "t_demo", TenantField: "tenant_id"}
 	for i := 0; i < 1000; i++ {
 		if got := e.Evaluate(in); got != want {
 			t.Fatalf("evaluation %d = %+v, want %+v", i, got, want)
@@ -267,15 +303,15 @@ func TestEvaluateIsConcurrentSafe(t *testing.T) {
 	}{
 		{
 			input: Input{Principal: reader, Tool: readTool(), Arguments: map[string]any{"tenant_id": "t_demo"}},
-			want:  Decision{Outcome: OutcomeAllow, Reason: ReasonAllowed, TenantID: "t_demo"},
+			want:  Decision{Outcome: OutcomeAllow, Reason: ReasonAllowed, TenantID: "t_demo", TenantField: "tenant_id"},
 		},
 		{
 			input: Input{Principal: support, Tool: writeTool(), Arguments: map[string]any{"tenant_id": "t_other"}},
-			want:  Decision{Outcome: OutcomeRequireApproval, Reason: ReasonApprovalRequired, TenantID: "t_other"},
+			want:  Decision{Outcome: OutcomeRequireApproval, Reason: ReasonApprovalRequired, TenantID: "t_other", TenantField: "tenant_id"},
 		},
 		{
 			input: Input{Principal: reader, Tool: writeTool(), Arguments: map[string]any{"tenant_id": "t_other"}},
-			want:  Decision{Outcome: OutcomeDeny, Reason: ReasonTenantNotAllowed},
+			want:  Decision{Outcome: OutcomeDeny, Reason: ReasonTenantNotAllowed, TenantField: "tenant_id"},
 		},
 	}
 

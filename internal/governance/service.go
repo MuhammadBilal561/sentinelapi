@@ -181,9 +181,11 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResul
 		return ExecuteResult{}, failure(CodePolicyDenied, nil)
 	case policy.OutcomeRequireApproval:
 		if req.ApprovalID == "" {
+			binding := authorizationBinding(tool, decision)
 			created, err := s.approvals.CreateContext(ctx, approval.Request{
 				Decision: decision,
 				Action:   actionFor(req, tool),
+				Binding:  &binding,
 			})
 			if err != nil {
 				return ExecuteResult{}, approvalFailure(err)
@@ -202,7 +204,8 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResul
 		if err != nil {
 			return ExecuteResult{}, failure(CodeExecutorUnavailable, err)
 		}
-		consumed, err := s.approvals.ConsumeContext(ctx, req.ApprovalID, actionFor(req, tool))
+		binding := authorizationBinding(tool, decision)
+		consumed, err := s.approvals.ConsumeContextBound(ctx, req.ApprovalID, actionFor(req, tool), binding)
 		if err != nil {
 			return ExecuteResult{}, approvalFailure(err)
 		}
@@ -411,6 +414,21 @@ func outcomeOf(decision policy.Decision) (Outcome, error) {
 		return OutcomeRequireApproval, nil
 	default:
 		return "", failure(CodeInternal, ErrInvalidRequest)
+	}
+}
+
+func authorizationBinding(tool registry.ToolInfo, decision policy.Decision) approval.AuthorizationBinding {
+	return approval.AuthorizationBinding{
+		ToolName:          tool.Name,
+		AuthorizedTenant:  decision.TenantID,
+		PolicyTenantField: decision.TenantField,
+		PolicyOutcome:     decision.Outcome,
+		Resource: approval.ResourceBinding{
+			Mode:        approval.ResourceMode(tool.Resource.Mode),
+			Type:        tool.Resource.Type,
+			IDField:     tool.Resource.IDField,
+			TenantField: tool.Resource.TenantField,
+		},
 	}
 }
 
