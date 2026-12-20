@@ -150,10 +150,31 @@ func assertEventTypes(t *testing.T, ledger *audit.Ledger, want ...audit.EventTyp
 
 func createPending(t *testing.T, approvals *approval.Manager, action approval.Action, ttl time.Duration) approval.Approval {
 	t.Helper()
+	return createPendingWithBinding(t, approvals, action, ttl, authorizationBindingForTest(action))
+}
+
+func authorizationBindingForTest(action approval.Action) approval.AuthorizationBinding {
+	tenant := "t_acme"
+	if value, ok := action.Arguments["tenant_id"].(string); ok {
+		tenant = value
+	}
+	return approval.AuthorizationBinding{
+		ToolName: action.Tool.Name, AuthorizedTenant: tenant, PolicyTenantField: "tenant_id",
+		PolicyOutcome: policy.OutcomeRequireApproval,
+		Resource: approval.ResourceBinding{
+			Mode: approval.ResourceMode(action.Tool.Resource.Mode), Type: action.Tool.Resource.Type,
+			IDField: action.Tool.Resource.IDField, TenantField: action.Tool.Resource.TenantField,
+		},
+	}
+}
+
+func createPendingWithBinding(t *testing.T, approvals *approval.Manager, action approval.Action, ttl time.Duration, binding approval.AuthorizationBinding) approval.Approval {
+	t.Helper()
 	created, err := approvals.Create(approval.Request{
-		Decision: policy.Decision{Outcome: policy.OutcomeRequireApproval, Reason: policy.ReasonApprovalRequired},
+		Decision: policy.Decision{Outcome: policy.OutcomeRequireApproval, Reason: policy.ReasonApprovalRequired, TenantID: binding.AuthorizedTenant, TenantField: binding.PolicyTenantField},
 		Action:   action,
 		TTL:      ttl,
+		Binding:  &binding,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -465,6 +486,80 @@ func TestApprovedActionRejectionCases(t *testing.T) {
 	}
 }
 
+func TestApprovedExecutionRejectsChangedAuthorizationBinding(t *testing.T) {
+	cases := map[string]func(*approval.AuthorizationBinding){
+		"authorized tenant":   func(b *approval.AuthorizationBinding) { b.AuthorizedTenant = "t_other" },
+		"policy tenant field": func(b *approval.AuthorizationBinding) { b.PolicyTenantField = "account_tenant" },
+		"resource mode": func(b *approval.AuthorizationBinding) {
+			b.Resource = approval.ResourceBinding{Mode: approval.ResourceNone}
+		},
+		"resource id field":     func(b *approval.AuthorizationBinding) { b.Resource.IDField = "account_id" },
+		"resource tenant field": func(b *approval.AuthorizationBinding) { b.Resource.TenantField = "owner_tenant" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			spy := &spyExecutor{}
+			clock := newDeterministicClock()
+			svc, ledger, approvals := integrationService(t, spy, 100, clock)
+			reg := testToolRegistry(t)
+			principal := testPrincipal(t, "support_bot")
+			args := map[string]any{"tenant_id": "t_acme", "order_id": "ord_owned"}
+			action := actionForTool(t, reg, "test.owned", principal, args)
+			binding := authorizationBindingForTest(action)
+			mutate(&binding)
+			created := createPendingWithBinding(t, approvals, action, 0, binding)
+			approve(t, approvals, created.ID)
+			consumedBefore := 0
+			for _, rec := range ledger.Snapshot() {
+				if rec.Event.Type == audit.EventApprovalConsumed {
+					consumedBefore++
+				}
+			}
+			_, err := svc.Execute(context.Background(), ExecuteRequest{
+				Principal: principal, ToolName: "test.owned", Arguments: args, ApprovalID: created.ID,
+			})
+			requireCode(t, err, CodeApprovalMismatch)
+			if spy.Calls() != 0 {
+				t.Fatalf("executor calls = %d, want 0", spy.Calls())
+			}
+			stored, err := approvals.Get(created.ID)
+			if err != nil || stored.Status != approval.Approved {
+				t.Fatalf("status = %s, %v", stored.Status, err)
+			}
+			consumedAfter := 0
+			for _, rec := range ledger.Snapshot() {
+				if rec.Event.Type == audit.EventApprovalConsumed {
+					consumedAfter++
+				}
+			}
+			if consumedAfter != consumedBefore {
+				t.Fatal("binding mismatch appended a consumption event")
+			}
+		})
+	}
+
+	t.Run("invalid outcome fails binding", func(t *testing.T) {
+		spy := &spyExecutor{}
+		clock := newDeterministicClock()
+		_, ledger, approvals := integrationService(t, spy, 100, clock)
+		reg := testToolRegistry(t)
+		principal := testPrincipal(t, "support_bot")
+		args := map[string]any{"tenant_id": "t_acme", "order_id": "ord_owned"}
+		action := actionForTool(t, reg, "test.owned", principal, args)
+		binding := authorizationBindingForTest(action)
+		binding.PolicyOutcome = policy.OutcomeAllow
+		_, err := approvals.Create(approval.Request{
+			Decision: policy.Decision{Outcome: policy.OutcomeRequireApproval, Reason: policy.ReasonApprovalRequired},
+			Action:   action, Binding: &binding,
+		})
+		if !errors.Is(err, approval.ErrInvalidBinding) {
+			t.Fatalf("error = %v, want ErrInvalidBinding", err)
+		}
+		if ledger.Len() != 0 {
+			t.Fatal("invalid binding appended an audit event")
+		}
+	})
+}
 func TestApprovalConsumptionThenStartedAuditFailure(t *testing.T) {
 	spy := &spyExecutor{}
 	svc, ledger, approvals := integrationService(t, spy, 5, nil)

@@ -95,6 +95,9 @@ type Decision struct {
 	// TenantID is the exact tenant that policy authorized. It is set only for
 	// ALLOW and REQUIRE_APPROVAL and is empty for DENY.
 	TenantID string
+	// TenantField is the argument field used for the tenant check, when the
+	// tool has an effective mapping.
+	TenantField string
 }
 
 // Input is one policy evaluation request.
@@ -168,29 +171,29 @@ func (e *Engine) Evaluate(in Input) Decision {
 	}
 
 	if in.Arguments == nil {
-		return Decision{Outcome: OutcomeDeny, Reason: ReasonInvalidArguments}
+		return Decision{Outcome: OutcomeDeny, Reason: ReasonInvalidArguments, TenantField: field}
 	}
 
 	raw, ok := in.Arguments[field]
 	if !ok {
-		return Decision{Outcome: OutcomeDeny, Reason: ReasonTenantMissing}
+		return Decision{Outcome: OutcomeDeny, Reason: ReasonTenantMissing, TenantField: field}
 	}
 
 	tenant, ok := raw.(string)
 	if !ok {
-		return Decision{Outcome: OutcomeDeny, Reason: ReasonTenantNotString}
+		return Decision{Outcome: OutcomeDeny, Reason: ReasonTenantNotString, TenantField: field}
 	}
 
 	if _, ok := tenants[tenant]; !ok {
-		return Decision{Outcome: OutcomeDeny, Reason: ReasonTenantNotAllowed}
+		return Decision{Outcome: OutcomeDeny, Reason: ReasonTenantNotAllowed, TenantField: field}
 	}
 
 	switch in.Tool.Risk {
 	case registry.RiskRead:
-		return Decision{Outcome: OutcomeAllow, Reason: ReasonAllowed, TenantID: tenant}
+		return Decision{Outcome: OutcomeAllow, Reason: ReasonAllowed, TenantID: tenant, TenantField: field}
 	case registry.RiskWrite:
-		return Decision{Outcome: OutcomeRequireApproval, Reason: ReasonApprovalRequired, TenantID: tenant}
+		return Decision{Outcome: OutcomeRequireApproval, Reason: ReasonApprovalRequired, TenantID: tenant, TenantField: field}
 	default:
-		return Decision{Outcome: OutcomeDeny, Reason: ReasonUnsupportedRisk}
+		return Decision{Outcome: OutcomeDeny, Reason: ReasonUnsupportedRisk, TenantField: field}
 	}
 }

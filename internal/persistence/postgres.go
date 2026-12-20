@@ -120,9 +120,10 @@ type indexSpec struct {
 }
 
 type tableSpec struct {
-	columns map[string]columnSpec
-	indexes []indexSpec
-	checks  map[string][]string
+	columns          map[string]columnSpec
+	indexes          []indexSpec
+	checks           map[string][]string
+	checkExpressions map[string]string
 }
 
 var durableTables = map[string]tableSpec{
@@ -131,7 +132,8 @@ var durableTables = map[string]tableSpec{
 			"id": {"text", true}, "status": {"text", true}, "agent_id": {"text", true},
 			"tool_name": {"text", true}, "tool_version": {"integer", true},
 			"tool_risk": {"text", true}, "tool_executor": {"text", true},
-			"fingerprint": {"text", true}, "review_data": {"jsonb", false},
+			"fingerprint": {"text", true}, "binding_fingerprint": {"text", false},
+			"review_data": {"jsonb", false},
 			"created_at":  {"timestamp with time zone", true},
 			"expires_at":  {"timestamp with time zone", true},
 			"reviewer_id": {"text", true},
@@ -144,7 +146,13 @@ var durableTables = map[string]tableSpec{
 			{columns: []string{"created_at", "id"}},
 		},
 		checks: map[string][]string{
-			"approval_records_state_ck": {"status", "reviewer_id", "consumed_at", "created_at", "expires_at"},
+			"approval_records_state_ck":               {"status", "reviewer_id", "consumed_at", "created_at", "expires_at"},
+			"approval_records_binding_fingerprint_ck": {"binding_fingerprint"},
+		},
+		checkExpressions: map[string]string{
+			// PostgreSQL 17 is pinned in CI. Whitespace is normalized, but every
+			// operator, parenthesis, cast and literal is significant.
+			"approval_records_binding_fingerprint_ck": `((binding_fingerprint IS NULL) OR (binding_fingerprint ~ '^sha256:[0-9a-f]{64}$'::text))`,
 		},
 	},
 	"audit_events": {
@@ -183,7 +191,7 @@ func (s *Store) validateSchema(ctx context.Context) error {
 		if err := validateIndexes(ctx, s.db, oid, spec.indexes); err != nil {
 			return err
 		}
-		if err := validateChecks(ctx, s.db, oid, spec.checks); err != nil {
+		if err := validateChecks(ctx, s.db, oid, spec.checks, spec.checkExpressions); err != nil {
 			return err
 		}
 	}
@@ -301,16 +309,23 @@ func validateIndexes(ctx context.Context, db *sql.DB, oid string, expected []ind
 	return nil
 }
 
-func validateChecks(ctx context.Context, db *sql.DB, oid string, expected map[string][]string) error {
+func validateChecks(ctx context.Context, db *sql.DB, oid string, expected map[string][]string, expressions map[string]string) error {
 	for name, wantColumns := range expected {
+		var count int
+		if err := db.QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_catalog.pg_constraint
+			 WHERE conrelid = $1::oid AND conname = $2 AND contype = 'c'`, oid, name).Scan(&count); err != nil {
+			return dbError(ctx, err)
+		}
+		if count != 1 {
+			return ErrUnavailable
+		}
 		var validated bool
+		var expression string
 		err := db.QueryRowContext(ctx,
-			`SELECT convalidated FROM pg_catalog.pg_constraint
-			 WHERE conrelid = $1::oid AND conname = $2 AND contype = 'c'`, oid, name).Scan(&validated)
+			`SELECT convalidated, pg_get_expr(conbin, conrelid) FROM pg_catalog.pg_constraint
+			 WHERE conrelid = $1::oid AND conname = $2 AND contype = 'c'`, oid, name).Scan(&validated, &expression)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrUnavailable
-			}
 			return dbError(ctx, err)
 		}
 		if !validated {
@@ -349,6 +364,50 @@ func validateChecks(ctx context.Context, db *sql.DB, oid string, expected map[st
 				return ErrUnavailable
 			}
 		}
+		if want, ok := expressions[name]; ok && normalizeSQLWhitespace(expression) != normalizeSQLWhitespace(want) {
+			return ErrUnavailable
+		}
 	}
 	return nil
+}
+
+// normalizeSQLWhitespace collapses whitespace outside single-quoted literals.
+// It never removes parentheses, casts, operators or literal contents.
+func normalizeSQLWhitespace(s string) string {
+	var out []byte
+	inQuote := false
+	space := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inQuote {
+			out = append(out, c)
+			if c == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					out = append(out, s[i+1])
+					i++
+				} else {
+					inQuote = false
+				}
+			}
+			continue
+		}
+		switch c {
+		case '\'':
+			if space && len(out) > 0 {
+				out = append(out, ' ')
+			}
+			space = false
+			out = append(out, c)
+			inQuote = true
+		case ' ', '\t', '\r', '\n':
+			space = true
+		default:
+			if space && len(out) > 0 {
+				out = append(out, ' ')
+			}
+			space = false
+			out = append(out, c)
+		}
+	}
+	return string(out)
 }

@@ -28,6 +28,9 @@ var (
 	// by the canonical encoder.
 	ErrInvalidArguments = errors.New("approval: invalid arguments")
 
+	// ErrInvalidBinding means the trusted authorization-binding context is invalid.
+	ErrInvalidBinding = errors.New("approval: invalid authorization binding")
+
 	// ErrReviewDataTooLarge means the configured review fields exceed the
 	// bounded snapshot size.
 	ErrReviewDataTooLarge = errors.New("approval: review data too large")

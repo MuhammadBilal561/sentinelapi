@@ -19,6 +19,7 @@ type Store interface {
 	Reject(ctx context.Context, id string, reviewer Reviewer, now time.Time) (Approval, error)
 	Expire(ctx context.Context, id string, now time.Time) (Approval, error)
 	Consume(ctx context.Context, id string, action Action, now time.Time) (Approval, error)
+	ConsumeBound(ctx context.Context, id string, action Action, binding BindingFingerprint, now time.Time) (Approval, error)
 }
 
 // EventFor builds the approval audit event for an approval snapshot.

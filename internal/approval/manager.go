@@ -51,9 +51,10 @@ type Config struct {
 	Store    Store
 }
 
-// Manager is an in-memory approval manager. It stores pending, approved,
-// rejected, expired and consumed approvals and enforces lifecycle, fingerprint
-// matching, capacity, expiry and audit. It is safe for concurrent use.
+// Manager stores approvals in memory by default or in a configured durable
+// Store. It enforces the approval lifecycle, action and authorization-binding
+// fingerprint matching, capacity in memory mode, expiry and audit. It is safe
+// for concurrent use.
 type Manager struct {
 	mu        sync.Mutex
 	capacity  int
@@ -65,36 +66,38 @@ type Manager struct {
 
 // Approval is a point-in-time copy of one approval.
 type Approval struct {
-	ID           string
-	Status       Status
-	AgentID      string
-	ToolName     string
-	ToolVersion  int
-	ToolRisk     registry.Risk
-	ToolExecutor string
-	Fingerprint  ActionFingerprint
-	ReviewData   map[string]any
-	CreatedAt    time.Time
-	ExpiresAt    time.Time
-	ReviewerID   string
-	ConsumedAt   time.Time
+	ID                 string
+	Status             Status
+	AgentID            string
+	ToolName           string
+	ToolVersion        int
+	ToolRisk           registry.Risk
+	ToolExecutor       string
+	Fingerprint        ActionFingerprint
+	BindingFingerprint BindingFingerprint
+	ReviewData         map[string]any
+	CreatedAt          time.Time
+	ExpiresAt          time.Time
+	ReviewerID         string
+	ConsumedAt         time.Time
 }
 
 // approvalRecord holds the persistent state of one approval.
 type approvalRecord struct {
-	ID           string
-	Status       Status
-	AgentID      string
-	ToolName     string
-	ToolVersion  int
-	ToolRisk     registry.Risk
-	ToolExecutor string
-	Fingerprint  ActionFingerprint
-	ReviewData   map[string]any
-	CreatedAt    time.Time
-	ExpiresAt    time.Time
-	ReviewerID   string
-	ConsumedAt   time.Time
+	ID                 string
+	Status             Status
+	AgentID            string
+	ToolName           string
+	ToolVersion        int
+	ToolRisk           registry.Risk
+	ToolExecutor       string
+	Fingerprint        ActionFingerprint
+	BindingFingerprint BindingFingerprint
+	ReviewData         map[string]any
+	CreatedAt          time.Time
+	ExpiresAt          time.Time
+	ReviewerID         string
+	ConsumedAt         time.Time
 }
 
 // New returns a new Manager. It validates the config, checks that the
@@ -126,6 +129,9 @@ type Request struct {
 	Decision policy.Decision
 	Action   Action
 	TTL      time.Duration
+	// Binding is optional during the M5.6 migration. When present, its
+	// fingerprint is computed from the typed fields and stored with the approval.
+	Binding *AuthorizationBinding
 }
 
 // Create creates a PENDING approval when req.Decision requires approval. It
@@ -159,6 +165,13 @@ func (m *Manager) CreateContext(ctx context.Context, req Request) (Approval, err
 	if ttl < 0 || ttl > MaxTTL {
 		return Approval{}, ErrInvalidTTL
 	}
+	var bindingFingerprint BindingFingerprint
+	if req.Binding != nil {
+		bindingFingerprint, err = ComputeBindingFingerprint(*req.Binding)
+		if err != nil {
+			return Approval{}, err
+		}
+	}
 	if m.store != nil {
 		now, err := m.currentTime()
 		if err != nil {
@@ -172,8 +185,8 @@ func (m *Manager) CreateContext(ctx context.Context, req Request) (Approval, err
 			ID: id, Status: Pending, AgentID: req.Action.Principal.AgentID(),
 			ToolName: req.Action.Tool.Name, ToolVersion: req.Action.Tool.Version,
 			ToolRisk: req.Action.Tool.Risk, ToolExecutor: req.Action.Tool.Executor,
-			Fingerprint: fingerprint, ReviewData: reviewData,
-			CreatedAt: now, ExpiresAt: now.Add(ttl),
+			Fingerprint: fingerprint, BindingFingerprint: bindingFingerprint,
+			ReviewData: reviewData, CreatedAt: now, ExpiresAt: now.Add(ttl),
 		}
 		return m.store.Create(ctx, a, EventFor(a, audit.EventApprovalRequested, ""))
 	}
@@ -193,17 +206,18 @@ func (m *Manager) CreateContext(ctx context.Context, req Request) (Approval, err
 		return Approval{}, err
 	}
 	rec := &approvalRecord{
-		ID:           id,
-		Status:       Pending,
-		AgentID:      req.Action.Principal.AgentID(),
-		ToolName:     req.Action.Tool.Name,
-		ToolVersion:  req.Action.Tool.Version,
-		ToolRisk:     req.Action.Tool.Risk,
-		ToolExecutor: req.Action.Tool.Executor,
-		Fingerprint:  fingerprint,
-		ReviewData:   reviewData,
-		CreatedAt:    now,
-		ExpiresAt:    now.Add(ttl),
+		ID:                 id,
+		Status:             Pending,
+		AgentID:            req.Action.Principal.AgentID(),
+		ToolName:           req.Action.Tool.Name,
+		ToolVersion:        req.Action.Tool.Version,
+		ToolRisk:           req.Action.Tool.Risk,
+		ToolExecutor:       req.Action.Tool.Executor,
+		Fingerprint:        fingerprint,
+		BindingFingerprint: bindingFingerprint,
+		ReviewData:         reviewData,
+		CreatedAt:          now,
+		ExpiresAt:          now.Add(ttl),
 	}
 	if _, err := m.audit.Append(eventFor(rec, audit.EventApprovalRequested, "")); err != nil {
 		return Approval{}, auditFailure(err)
@@ -406,7 +420,10 @@ func (m *Manager) Consume(id string, action Action) (Approval, error) {
 	return m.ConsumeContext(context.Background(), id, action)
 }
 
-// ConsumeContext is Consume with request cancellation for durable stores.
+// ConsumeContext is Consume with request cancellation for durable stores. It
+// refuses approvals carrying an authorization binding; those must be consumed
+// with ConsumeContextBound. The unbound path exists only for legacy
+// compatibility during the M5.6 migration.
 func (m *Manager) ConsumeContext(ctx context.Context, id string, action Action) (Approval, error) {
 	if !m.usable() {
 		return Approval{}, ErrUnavailable
@@ -460,6 +477,9 @@ func (m *Manager) ConsumeContext(ctx context.Context, id string, action Action) 
 	if fingerprint != rec.Fingerprint {
 		return Approval{}, ErrFingerprintMismatch
 	}
+	if rec.BindingFingerprint != "" {
+		return Approval{}, ErrFingerprintMismatch
+	}
 	if _, err := m.audit.Append(eventFor(rec, audit.EventApprovalConsumed, "")); err != nil {
 		return Approval{}, auditFailure(err)
 	}
@@ -468,6 +488,73 @@ func (m *Manager) ConsumeContext(ctx context.Context, id string, action Action) 
 	return rec.approval(), nil
 }
 
+// ConsumeContextBound consumes an approval only when both the exact action and
+// the trusted authorization-binding fingerprints match. A legacy NULL binding
+// is never treated as a wildcard.
+func (m *Manager) ConsumeContextBound(ctx context.Context, id string, action Action, binding AuthorizationBinding) (Approval, error) {
+	if !m.usable() {
+		return Approval{}, ErrUnavailable
+	}
+	bindingFingerprint, err := ComputeBindingFingerprint(binding)
+	if err != nil {
+		return Approval{}, err
+	}
+	if m.store != nil {
+		now, err := m.currentTime()
+		if err != nil {
+			return Approval{}, err
+		}
+		return m.store.ConsumeBound(ctx, id, action, bindingFingerprint, now)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, err := m.lookupLocked(id)
+	if err != nil {
+		return Approval{}, err
+	}
+	switch rec.Status {
+	case Rejected:
+		return Approval{}, ErrRejected
+	case Expired:
+		return Approval{}, ErrExpired
+	case Consumed:
+		return Approval{}, ErrConsumed
+	case Pending, Approved:
+	default:
+		return Approval{}, ErrNotApproved
+	}
+	now, err := m.currentTime()
+	if err != nil {
+		return Approval{}, err
+	}
+	if rec.Status == Pending {
+		if !now.Before(rec.ExpiresAt) {
+			if err := m.expireLocked(rec); err != nil {
+				return Approval{}, err
+			}
+			return Approval{}, ErrExpired
+		}
+		return Approval{}, ErrNotApproved
+	}
+	if !now.Before(rec.ExpiresAt) {
+		return Approval{}, ErrExpired
+	}
+	fingerprint, err := ComputeFingerprint(action)
+	if err != nil {
+		return Approval{}, err
+	}
+	if fingerprint != rec.Fingerprint || rec.BindingFingerprint == "" || rec.BindingFingerprint != bindingFingerprint {
+		return Approval{}, ErrFingerprintMismatch
+	}
+	if _, err := m.audit.Append(eventFor(rec, audit.EventApprovalConsumed, "")); err != nil {
+		return Approval{}, auditFailure(err)
+	}
+	rec.Status = Consumed
+	rec.ConsumedAt = now
+	return rec.approval(), nil
+}
 func (m *Manager) usable() bool {
 	return m != nil && m.audit != nil && m.now != nil && m.approvals != nil
 }
@@ -510,18 +597,19 @@ func (m *Manager) expireLocked(rec *approvalRecord) error {
 
 func (r *approvalRecord) summary() Approval {
 	return Approval{
-		ID:           r.ID,
-		Status:       r.Status,
-		AgentID:      r.AgentID,
-		ToolName:     r.ToolName,
-		ToolVersion:  r.ToolVersion,
-		ToolRisk:     r.ToolRisk,
-		ToolExecutor: r.ToolExecutor,
-		Fingerprint:  r.Fingerprint,
-		CreatedAt:    r.CreatedAt,
-		ExpiresAt:    r.ExpiresAt,
-		ReviewerID:   r.ReviewerID,
-		ConsumedAt:   r.ConsumedAt,
+		ID:                 r.ID,
+		Status:             r.Status,
+		AgentID:            r.AgentID,
+		ToolName:           r.ToolName,
+		ToolVersion:        r.ToolVersion,
+		ToolRisk:           r.ToolRisk,
+		ToolExecutor:       r.ToolExecutor,
+		Fingerprint:        r.Fingerprint,
+		BindingFingerprint: r.BindingFingerprint,
+		CreatedAt:          r.CreatedAt,
+		ExpiresAt:          r.ExpiresAt,
+		ReviewerID:         r.ReviewerID,
+		ConsumedAt:         r.ConsumedAt,
 	}
 }
 

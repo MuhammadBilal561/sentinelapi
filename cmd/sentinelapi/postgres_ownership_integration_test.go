@@ -286,10 +286,6 @@ func applyOwnershipMigration(t *testing.T, adminDSN string) {
 
 func applyDurableMigration(t *testing.T, adminDSN string) {
 	t.Helper()
-	migration, err := os.ReadFile(filepath.Join(repoRoot(), "migrations", "0002_durable_approval_audit.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	conn, err := pgx.Connect(ctx, adminDSN)
@@ -297,8 +293,14 @@ func applyDurableMigration(t *testing.T, adminDSN string) {
 		t.Fatal("cannot connect to the PostgreSQL test database for durable migration")
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	if _, err := conn.PgConn().Exec(ctx, string(migration)).ReadAll(); err != nil {
-		t.Fatal("cannot apply durable approval/audit migration")
+	for _, name := range []string{"0002_durable_approval_audit.sql", "0003_approval_authorization_binding.sql"} {
+		migration, err := os.ReadFile(filepath.Join(repoRoot(), "migrations", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.PgConn().Exec(ctx, string(migration)).ReadAll(); err != nil {
+			t.Fatalf("cannot apply durable migration %s", name)
+		}
 	}
 }
 func resetOwnership(t *testing.T, db *sql.DB) {

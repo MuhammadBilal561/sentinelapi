@@ -255,6 +255,10 @@ func TestExecuteWriteCreatesApprovalAndRunsAfterApproval(t *testing.T) {
 		t.Fatalf("pending result = %+v", pending)
 	}
 	id := pending.Approval.ID
+	storedPending, err := approvals.Get(id)
+	if err != nil || storedPending.BindingFingerprint == "" {
+		t.Fatalf("governance-created approval is unbound: %+v, %v", storedPending, err)
+	}
 	reviewer, err := approval.NewReviewer("reviewer_1")
 	if err != nil {
 		t.Fatal(err)

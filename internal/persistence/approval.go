@@ -15,10 +15,10 @@ import (
 )
 
 const approvalColumns = `id, status, agent_id, tool_name, tool_version, tool_risk,
-	tool_executor, fingerprint, review_data, created_at, expires_at, reviewer_id, consumed_at`
+	tool_executor, fingerprint, binding_fingerprint, review_data, created_at, expires_at, reviewer_id, consumed_at`
 
 const approvalSummaryColumns = `id, status, agent_id, tool_name, tool_version, tool_risk,
-	tool_executor, fingerprint, created_at, expires_at, reviewer_id, consumed_at`
+	tool_executor, fingerprint, binding_fingerprint, created_at, expires_at, reviewer_id, consumed_at`
 
 type scanner interface {
 	Scan(dest ...any) error
@@ -30,9 +30,10 @@ func scanApproval(row scanner, withReview bool) (approval.Approval, error) {
 	var createdAt, expiresAt time.Time
 	var consumedAt sql.NullTime
 	var review sql.NullString
+	var binding sql.NullString
 	dest := []any{
 		&a.ID, &status, &a.AgentID, &a.ToolName, &a.ToolVersion, &risk,
-		&a.ToolExecutor, &a.Fingerprint,
+		&a.ToolExecutor, &a.Fingerprint, &binding,
 	}
 	if withReview {
 		dest = append(dest, &review)
@@ -47,6 +48,12 @@ func scanApproval(row scanner, withReview bool) (approval.Approval, error) {
 	a.ExpiresAt = expiresAt.UTC()
 	if consumedAt.Valid {
 		a.ConsumedAt = consumedAt.Time.UTC()
+	}
+	if binding.Valid {
+		a.BindingFingerprint = approval.BindingFingerprint(binding.String)
+		if !a.BindingFingerprint.Valid() {
+			return approval.Approval{}, ErrUnavailable
+		}
 	}
 	if withReview && review.Valid && review.String != "" && review.String != "null" {
 		decoder := json.NewDecoder(strings.NewReader(review.String))
@@ -75,11 +82,11 @@ func (s *Store) Create(ctx context.Context, a approval.Approval, event audit.Eve
 		result, err := tx.ExecContext(ctx,
 			`INSERT INTO public.approval_records
 			 (id, status, agent_id, tool_name, tool_version, tool_risk, tool_executor,
-			  fingerprint, review_data, created_at, expires_at, reviewer_id, consumed_at)
-			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+			  fingerprint, binding_fingerprint, review_data, created_at, expires_at, reviewer_id, consumed_at)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
 			a.ID, string(a.Status), a.AgentID, a.ToolName, a.ToolVersion, string(a.ToolRisk),
-			a.ToolExecutor, string(a.Fingerprint), reviewParam(a.ReviewData), a.CreatedAt,
-			a.ExpiresAt, a.ReviewerID, nullableTime(a.ConsumedAt))
+			a.ToolExecutor, string(a.Fingerprint), nullableBinding(a.BindingFingerprint),
+			reviewParam(a.ReviewData), a.CreatedAt, a.ExpiresAt, a.ReviewerID, nullableTime(a.ConsumedAt))
 		if err != nil {
 			return ErrUnavailable
 		}
@@ -99,6 +106,13 @@ func (s *Store) Create(ctx context.Context, a approval.Approval, event audit.Eve
 		return approval.Approval{}, approval.ErrUnavailable
 	}
 	return a, nil
+}
+
+func nullableBinding(f approval.BindingFingerprint) any {
+	if f == "" {
+		return nil
+	}
+	return string(f)
 }
 
 func nullableTime(t time.Time) any {
@@ -286,6 +300,17 @@ func (s *Store) Expire(ctx context.Context, id string, now time.Time) (approval.
 
 // Consume uses an approved approval exactly once.
 func (s *Store) Consume(ctx context.Context, id string, action approval.Action, now time.Time) (approval.Approval, error) {
+	return s.consume(ctx, id, action, "", now, false)
+}
+
+func (s *Store) ConsumeBound(ctx context.Context, id string, action approval.Action, binding approval.BindingFingerprint, now time.Time) (approval.Approval, error) {
+	if !binding.Valid() {
+		return approval.Approval{}, approval.ErrInvalidBinding
+	}
+	return s.consume(ctx, id, action, binding, now, true)
+}
+
+func (s *Store) consume(ctx context.Context, id string, action approval.Action, binding approval.BindingFingerprint, now time.Time, bound bool) (approval.Approval, error) {
 	fingerprint, fingerprintErr := approval.ComputeFingerprint(action)
 	var out approval.Approval
 	var resultErr error
@@ -301,12 +326,17 @@ func (s *Store) Consume(ctx context.Context, id string, action approval.Action, 
 		if fingerprintErr != nil {
 			return mapConsumeMiss(ctx, tx, id, now, fingerprintErr, &out, &resultErr)
 		}
-		a, err := scanApproval(tx.QueryRowContext(ctx,
-			`UPDATE public.approval_records
+		query := `UPDATE public.approval_records
 			 SET status = 'CONSUMED', consumed_at = $2
-			 WHERE id = $1 AND status = 'APPROVED' AND expires_at > $2 AND fingerprint = $3
-			 RETURNING `+approvalColumns,
-			id, now.UTC(), string(fingerprint)), true)
+			 WHERE id = $1 AND status = 'APPROVED' AND expires_at > $2 AND fingerprint = $3`
+		args := []any{id, now.UTC(), string(fingerprint)}
+		if bound {
+			query += ` AND binding_fingerprint = $4`
+			args = append(args, string(binding))
+		} else {
+			query += ` AND binding_fingerprint IS NULL`
+		}
+		a, err := scanApproval(tx.QueryRowContext(ctx, query+` RETURNING `+approvalColumns, args...), true)
 		if errors.Is(err, sql.ErrNoRows) {
 			return mapConsumeMiss(ctx, tx, id, now, approval.ErrFingerprintMismatch, &out, &resultErr)
 		}
