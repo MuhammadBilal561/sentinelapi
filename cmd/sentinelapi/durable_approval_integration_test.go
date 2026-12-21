@@ -698,6 +698,32 @@ func TestDurableAuditCorruptionPreventsStartup(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("empty chain wrong head", func(t *testing.T) {
+		h.reset(t)
+		if _, err := h.admin.Exec(`UPDATE public.audit_chain_head SET hash = $1 WHERE id = 1`, "sha256:"+strings.Repeat("1", 64)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = h.admin.Exec(`UPDATE public.audit_chain_head SET sequence = 0, hash = $1 WHERE id = 1`, audit.GenesisHash)
+		})
+		if store, err := persistence.NewPostgresStore(context.Background(), ownership.PostgresConfig{DatabaseURL: h.dsn}); err == nil {
+			store.Close()
+			t.Fatal("startup accepted an empty chain with the wrong head")
+		}
+	})
+	t.Run("empty chain claims records", func(t *testing.T) {
+		h.reset(t)
+		if _, err := h.admin.Exec(`UPDATE public.audit_chain_head SET sequence = 1, hash = $1 WHERE id = 1`, "sha256:"+strings.Repeat("2", 64)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = h.admin.Exec(`UPDATE public.audit_chain_head SET sequence = 0, hash = $1 WHERE id = 1`, audit.GenesisHash)
+		})
+		if store, err := persistence.NewPostgresStore(context.Background(), ownership.PostgresConfig{DatabaseURL: h.dsn}); err == nil {
+			store.Close()
+			t.Fatal("startup accepted a head claiming records for an empty chain")
+		}
+	})
 	cases := []struct{ name, sql string }{
 		{"metadata", `UPDATE public.audit_events SET agent_id = 'other_bot' WHERE sequence = 2`},
 		{"previous hash", `UPDATE public.audit_events SET previous_hash = 'sha256:' || repeat('1', 64) WHERE sequence = 2`},

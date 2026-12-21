@@ -1023,3 +1023,56 @@ func TestExplainAnalyzerBitmapAndAggregateAccounting(t *testing.T) {
 		}
 	})
 }
+
+func TestDurableAuditVerificationSnapshotIsolation(t *testing.T) {
+	h := newDurableHarness(t)
+	h.reset(t)
+	clock := newDurableClock()
+	_, ledger, store := h.open(t, clock)
+	defer store.Close()
+	ctx := context.Background()
+	tx, err := h.admin.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var beforeSequence int64
+	if err := tx.QueryRowContext(ctx, `SELECT sequence FROM public.audit_chain_head WHERE id = 1`).Scan(&beforeSequence); err != nil {
+		t.Fatal(err)
+	}
+	var beforeCount int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM public.audit_events`).Scan(&beforeCount); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.AppendContext(ctx, audit.Event{
+		Type: audit.EventPolicyAllowed, AgentID: "support_bot", ToolName: "payments.refund",
+		ActionFingerprint: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+		ReasonCode:        audit.ReasonAllowed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var duringSequence int64
+	if err := tx.QueryRowContext(ctx, `SELECT sequence FROM public.audit_chain_head WHERE id = 1`).Scan(&duringSequence); err != nil {
+		t.Fatal(err)
+	}
+	var duringCount int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM public.audit_events`).Scan(&duringCount); err != nil {
+		t.Fatal(err)
+	}
+	if duringSequence != beforeSequence || duringCount != beforeCount {
+		t.Fatalf("repeatable-read snapshot changed: %d/%d -> %d/%d", beforeSequence, beforeCount, duringSequence, duringCount)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var afterSequence int64
+	if err := h.admin.QueryRowContext(ctx, `SELECT sequence FROM public.audit_chain_head WHERE id = 1`).Scan(&afterSequence); err != nil {
+		t.Fatal(err)
+	}
+	if afterSequence != beforeSequence+1 {
+		t.Fatalf("head after append = %d, want %d", afterSequence, beforeSequence+1)
+	}
+	if err := store.VerifyContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
