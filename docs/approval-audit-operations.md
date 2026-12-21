@@ -33,6 +33,10 @@ The role receives no audit `UPDATE`, `DELETE` or `TRUNCATE`, no approval `DELETE
 - `APPROVAL_AUDIT_BACKEND=memory` for development and tests.
 - `APPROVAL_AUDIT_BACKEND=postgres` for durable storage.
 - `APPROVAL_AUDIT_DATABASE_URL` is required only for PostgreSQL mode and must be supplied through a protected secret environment variable.
+- `APPROVAL_AUDIT_SCHEMA_TIMEOUT` defaults to `5s` and bounds startup schema validation.
+- `APPROVAL_AUDIT_VERIFY_TIMEOUT` defaults to `30s` and independently bounds full audit-chain verification.
+- `APPROVAL_AUDIT_QUERY_TIMEOUT` defaults to `5s` and bounds ordinary runtime persistence queries.
+Explicitly supplied malformed, zero or negative timeout values are rejected during configuration loading, even when a non-PostgreSQL approval/audit backend is selected. Unset settings retain their defaults.
 
 There is no fallback to either ownership DSN. Remote database connections require `sslmode=verify-full`; `disable` is limited to literal loopback IPs.
 

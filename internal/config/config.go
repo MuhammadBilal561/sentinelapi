@@ -34,6 +34,9 @@ const (
 	EnvResourceOwnershipDatabaseURL = "RESOURCE_OWNERSHIP_DATABASE_URL"
 	EnvApprovalAuditBackend         = "APPROVAL_AUDIT_BACKEND"
 	EnvApprovalAuditDatabaseURL     = "APPROVAL_AUDIT_DATABASE_URL"
+	EnvApprovalAuditSchemaTimeout   = "APPROVAL_AUDIT_SCHEMA_TIMEOUT"
+	EnvApprovalAuditVerifyTimeout   = "APPROVAL_AUDIT_VERIFY_TIMEOUT"
+	EnvApprovalAuditQueryTimeout    = "APPROVAL_AUDIT_QUERY_TIMEOUT"
 )
 
 const (
@@ -98,6 +101,13 @@ type Config struct {
 	// ApprovalAuditDatabaseURL is the durable PostgreSQL connection URL. It is
 	// required only for the postgres backend and is never logged.
 	ApprovalAuditDatabaseURL string
+
+	// ApprovalAuditSchemaTimeout bounds startup schema validation.
+	ApprovalAuditSchemaTimeout time.Duration
+	// ApprovalAuditVerifyTimeout bounds full startup audit-chain verification.
+	ApprovalAuditVerifyTimeout time.Duration
+	// ApprovalAuditQueryTimeout bounds ordinary runtime persistence queries.
+	ApprovalAuditQueryTimeout time.Duration
 }
 
 // LookupFunc looks up an environment variable, like os.LookupEnv.
@@ -106,14 +116,17 @@ type LookupFunc func(key string) (string, bool)
 // Defaults returns the documented default configuration.
 func Defaults() Config {
 	return Config{
-		HTTPAddr:          "127.0.0.1:8080",
-		LogLevel:          slog.LevelInfo,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      15 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		ShutdownTimeout:   10 * time.Second,
-		ToolRegistryPath:  DefaultToolRegistryPath,
+		HTTPAddr:                   "127.0.0.1:8080",
+		LogLevel:                   slog.LevelInfo,
+		ReadHeaderTimeout:          5 * time.Second,
+		ReadTimeout:                10 * time.Second,
+		WriteTimeout:               15 * time.Second,
+		IdleTimeout:                60 * time.Second,
+		ShutdownTimeout:            10 * time.Second,
+		ApprovalAuditSchemaTimeout: 5 * time.Second,
+		ApprovalAuditVerifyTimeout: 30 * time.Second,
+		ApprovalAuditQueryTimeout:  5 * time.Second,
+		ToolRegistryPath:           DefaultToolRegistryPath,
 	}
 }
 
@@ -250,6 +263,9 @@ func Load(lookup LookupFunc) (Config, error) {
 		{EnvWriteTimeout, &cfg.WriteTimeout},
 		{EnvIdleTimeout, &cfg.IdleTimeout},
 		{EnvShutdownTimeout, &cfg.ShutdownTimeout},
+		{EnvApprovalAuditSchemaTimeout, &cfg.ApprovalAuditSchemaTimeout},
+		{EnvApprovalAuditVerifyTimeout, &cfg.ApprovalAuditVerifyTimeout},
+		{EnvApprovalAuditQueryTimeout, &cfg.ApprovalAuditQueryTimeout},
 	}
 	for _, d := range durations {
 		v, ok := value(lookup, d.name)
