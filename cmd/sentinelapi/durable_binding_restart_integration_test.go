@@ -590,6 +590,7 @@ func TestDurableBoundedApprovalListing(t *testing.T) {
 	defer store.Close()
 	reviewer, _ := approval.NewReviewer("reviewer_1")
 	ids := make([]string, 0, 6)
+	approvedID := ""
 	for i := 0; i < 6; i++ {
 		created, err := mgr.Create(h.request(0))
 		if err != nil {
@@ -600,6 +601,7 @@ func TestDurableBoundedApprovalListing(t *testing.T) {
 			if _, err := mgr.Approve(created.ID, reviewer); err != nil {
 				t.Fatal(err)
 			}
+			approvedID = created.ID
 		}
 		if i == 2 {
 			if _, err := mgr.Reject(created.ID, reviewer); err != nil {
@@ -645,7 +647,7 @@ func TestDurableBoundedApprovalListing(t *testing.T) {
 	scope.Cursor = ""
 	scope.Status = approval.Approved
 	filtered, err := mgr.ListPageContext(context.Background(), scope)
-	if err != nil || len(filtered.Approvals) != 1 || filtered.Approvals[0].ID != ids[1] {
+	if err != nil || len(filtered.Approvals) != 1 || filtered.Approvals[0].ID != approvedID {
 		t.Fatalf("approved = %v, %v", durableListingIDs(filtered), err)
 	}
 	scope.Status = ""
