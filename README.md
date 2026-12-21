@@ -1443,6 +1443,9 @@ default.
 | `REVIEWER_CONFIG_PATH` | none, **required** | Reviewer credentials and agent/tool scopes |
 | `APPROVAL_AUDIT_BACKEND` | none, **required** | `memory` or `postgres` |
 | `APPROVAL_AUDIT_DATABASE_URL` | none | Durable PostgreSQL connection URL; required only for the `postgres` approval/audit backend. Never logged |
+| `APPROVAL_AUDIT_SCHEMA_TIMEOUT` | `5s` | Maximum time for durable schema validation at startup |
+| `APPROVAL_AUDIT_VERIFY_TIMEOUT` | `30s` | Independent maximum time for full audit-chain verification at startup |
+| `APPROVAL_AUDIT_QUERY_TIMEOUT` | `5s` | Maximum time for ordinary runtime persistence queries |
 | `RESOURCE_OWNERSHIP_BACKEND` | none, **required** | `static` or `postgres` |
 | `RESOURCE_OWNERSHIP_PATH` | none | Static ownership mapping; required only for the `static` backend |
 | `RESOURCE_OWNERSHIP_DATABASE_URL` | none | PostgreSQL connection URL with an explicit URL-encoded password; required only for the `postgres` backend. Supply through a protected secret environment variable and never log it |

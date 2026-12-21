@@ -27,26 +27,50 @@ type Store struct {
 // NewPostgresStore opens the hardened PostgreSQL connection, validates the
 // durable schema and verifies the complete audit chain.
 func NewPostgresStore(ctx context.Context, cfg ownership.PostgresConfig) (*Store, error) {
+	store, _, err := NewPostgresStoreWithStartupTimeouts(ctx, cfg, PostgresStartupTimeouts{})
+	return store, err
+}
+
+// NewPostgresStoreWithStartupTimeouts opens the durable store using independent
+// schema-validation and audit-verification deadlines.
+func NewPostgresStoreWithStartupTimeouts(ctx context.Context, cfg ownership.PostgresConfig, timeouts PostgresStartupTimeouts) (*Store, StartupReport, error) {
+	var report StartupReport
+	timeouts, err := timeouts.normalized()
+	if err != nil {
+		return nil, report, err
+	}
 	db, err := ownership.OpenSecurePostgres(ctx, cfg)
 	if err != nil {
-		return nil, err
+		return nil, report, err
 	}
 	timeout := cfg.QueryTimeout
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
 	s := &Store{db: db, timeout: timeout}
-	checkCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if err := s.validateSchema(checkCtx); err != nil {
+
+	schemaDuration, schemaResult, err := runStartupPhase(ctx, timeouts.SchemaValidation, s.validateSchema)
+	report.SchemaDuration = schemaDuration
+	if err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("%w: durable schema is unavailable", ErrUnavailable)
+		return nil, report, &StartupError{Phase: StartupPhaseSchema, Result: schemaResult, Duration: schemaDuration}
 	}
-	if err := s.VerifyContext(checkCtx); err != nil {
+
+	var verified uint64
+	verifyDuration, verifyResult, err := runStartupPhase(ctx, timeouts.AuditVerification, func(phaseCtx context.Context) error {
+		count, err := s.verifyStartupContext(phaseCtx)
+		if err == nil {
+			verified = count
+		}
+		return err
+	})
+	report.VerifyDuration = verifyDuration
+	report.VerifiedRecords = verified
+	if err != nil {
 		_ = db.Close()
-		return nil, err
+		return nil, report, &StartupError{Phase: StartupPhaseAudit, Result: verifyResult, Duration: verifyDuration}
 	}
-	return s, nil
+	return s, report, nil
 }
 
 // Available reports whether the store has a database.

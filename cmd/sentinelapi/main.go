@@ -166,18 +166,26 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 		}
 	case config.ApprovalAuditBackendPostgres:
 		var store *persistence.Store
-		store, err = persistence.NewPostgresStore(ctx, ownership.PostgresConfig{DatabaseURL: cfg.ApprovalAuditDatabaseURL})
-		if err == nil {
-			defer func() {
-				if closeErr := store.Close(); closeErr != nil {
-					logger.Error("cannot close approval/audit database pool")
-				}
-			}()
-			ledger, err = audit.New(audit.Config{Backend: store})
-			if err == nil {
-				approvals, err = approval.New(approval.Config{Capacity: approvalCapacity, Audit: ledger, Store: store})
-				readinessDependencies = append(readinessDependencies, readinessDependency{name: "approval_audit_postgres", check: store.PingContext})
+		var report persistence.StartupReport
+		store, report, err = persistence.NewPostgresStoreWithStartupTimeouts(ctx,
+			ownership.PostgresConfig{DatabaseURL: cfg.ApprovalAuditDatabaseURL, QueryTimeout: cfg.ApprovalAuditQueryTimeout},
+			persistence.PostgresStartupTimeouts{SchemaValidation: cfg.ApprovalAuditSchemaTimeout, AuditVerification: cfg.ApprovalAuditVerifyTimeout})
+		if err != nil {
+			logApprovalAuditStartupFailure(logger, err)
+			return exitConfig
+		}
+		defer func() {
+			if closeErr := store.Close(); closeErr != nil {
+				logger.Error("cannot close approval/audit database pool")
 			}
+		}()
+		ledger, err = audit.New(audit.Config{Backend: store})
+		if err == nil {
+			approvals, err = approval.New(approval.Config{Capacity: approvalCapacity, Audit: ledger, Store: store})
+			readinessDependencies = append(readinessDependencies, readinessDependency{name: "approval_audit_postgres", check: store.PingContext})
+		}
+		if err == nil {
+			logApprovalAuditStartupSuccess(logger, report)
 		}
 	default:
 		err = fmt.Errorf("invalid approval/audit backend")

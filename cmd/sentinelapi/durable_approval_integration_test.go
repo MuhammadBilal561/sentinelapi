@@ -1497,3 +1497,112 @@ func TestDurableBoundLifecycleRegressions(t *testing.T) {
 		assertFailedConsume(t, created.ID, before, approval.ErrExpired)
 	})
 }
+
+func requireStartupPhase(t *testing.T, err error, phase persistence.StartupPhase, result persistence.StartupResult) {
+	t.Helper()
+	var startup *persistence.StartupError
+	if !errors.As(err, &startup) {
+		t.Fatalf("error = %v, want StartupError", err)
+	}
+	if startup.Phase != phase || startup.Result != result {
+		t.Fatalf("startup phase = %s/%s, want %s/%s", startup.Phase, startup.Result, phase, result)
+	}
+}
+
+func TestDurableStartupTimeoutSeparation(t *testing.T) {
+	h := newDurableHarness(t)
+	ctx := context.Background()
+
+	t.Run("empty chain reports zero records", func(t *testing.T) {
+		h.reset(t)
+		store, report, err := persistence.NewPostgresStoreWithStartupTimeouts(ctx,
+			ownership.PostgresConfig{DatabaseURL: h.dsn},
+			persistence.PostgresStartupTimeouts{SchemaValidation: 5 * time.Second, AuditVerification: 30 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		if report.VerifiedRecords != 0 {
+			t.Fatalf("verified records = %d, want 0", report.VerifiedRecords)
+		}
+	})
+
+	t.Run("startup ignores shorter runtime query timeout", func(t *testing.T) {
+		h.reset(t)
+		seedAuditChain(t, h, 3)
+		store, report, err := persistence.NewPostgresStoreWithStartupTimeouts(ctx,
+			ownership.PostgresConfig{DatabaseURL: h.dsn, QueryTimeout: time.Millisecond},
+			persistence.PostgresStartupTimeouts{SchemaValidation: 5 * time.Second, AuditVerification: 30 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		if report.VerifiedRecords != 3 {
+			t.Fatalf("verified records = %d, want 3", report.VerifiedRecords)
+		}
+	})
+
+	t.Run("schema phase timeout", func(t *testing.T) {
+		h.reset(t)
+		_, _, err := persistence.NewPostgresStoreWithStartupTimeouts(ctx,
+			ownership.PostgresConfig{DatabaseURL: h.dsn},
+			persistence.PostgresStartupTimeouts{SchemaValidation: time.Nanosecond, AuditVerification: 30 * time.Second})
+		requireStartupPhase(t, err, persistence.StartupPhaseSchema, persistence.StartupResultTimeout)
+	})
+
+	t.Run("audit phase timeout", func(t *testing.T) {
+		h.reset(t)
+		seedAuditChain(t, h, 3)
+		_, _, err := persistence.NewPostgresStoreWithStartupTimeouts(ctx,
+			ownership.PostgresConfig{DatabaseURL: h.dsn},
+			persistence.PostgresStartupTimeouts{SchemaValidation: 5 * time.Second, AuditVerification: time.Nanosecond})
+		requireStartupPhase(t, err, persistence.StartupPhaseAudit, persistence.StartupResultTimeout)
+	})
+
+	t.Run("runtime query timeout remains effective", func(t *testing.T) {
+		h.reset(t)
+		store, _, err := persistence.NewPostgresStoreWithStartupTimeouts(ctx,
+			ownership.PostgresConfig{DatabaseURL: h.dsn, QueryTimeout: 100 * time.Millisecond},
+			persistence.PostgresStartupTimeouts{SchemaValidation: 5 * time.Second, AuditVerification: 30 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		tx, err := h.admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		var sequence int64
+		if err := tx.QueryRowContext(ctx, `SELECT sequence FROM public.audit_chain_head WHERE id = 1 FOR UPDATE`).Scan(&sequence); err != nil {
+			t.Fatal(err)
+		}
+		event := audit.Event{
+			Type: audit.EventPolicyAllowed, AgentID: "support_bot", ToolName: "payments.refund",
+			ActionFingerprint: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+			ReasonCode:        audit.ReasonAllowed,
+		}
+		appendCtx, cancelAppend := context.WithCancel(ctx)
+		defer cancelAppend()
+		appendDone := make(chan error, 1)
+		go func() {
+			_, err := store.AppendContext(appendCtx, event)
+			appendDone <- err
+		}()
+		select {
+		case err := <-appendDone:
+			if !errors.Is(err, audit.ErrUnavailable) {
+				t.Fatalf("append error = %v, want ErrUnavailable", err)
+			}
+		case <-time.After(5 * time.Second):
+			cancelAppend()
+			_ = tx.Rollback()
+			select {
+			case <-appendDone:
+			case <-time.After(2 * time.Second):
+				t.Error("append goroutine did not stop after cancellation and lock release")
+			}
+			t.Fatal("append ignored the runtime query timeout and remained blocked")
+		}
+	})
+}

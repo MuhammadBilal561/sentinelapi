@@ -46,20 +46,23 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 	want := Config{
-		HTTPAddr:                 "127.0.0.1:8080",
-		LogLevel:                 slog.LevelInfo,
-		ReadHeaderTimeout:        5 * time.Second,
-		ReadTimeout:              10 * time.Second,
-		WriteTimeout:             15 * time.Second,
-		IdleTimeout:              60 * time.Second,
-		ShutdownTimeout:          10 * time.Second,
-		ToolRegistryPath:         "examples/config/tools.json",
-		AgentConfigPath:          testAgentConfigPath,
-		PolicyConfigPath:         testPolicyConfigPath,
-		ReviewerConfigPath:       testReviewerConfigPath,
-		ResourceOwnershipBackend: OwnershipBackendStatic,
-		ResourceOwnershipPath:    testOwnershipConfigPath,
-		ApprovalAuditBackend:     ApprovalAuditBackendMemory,
+		HTTPAddr:                   "127.0.0.1:8080",
+		LogLevel:                   slog.LevelInfo,
+		ReadHeaderTimeout:          5 * time.Second,
+		ReadTimeout:                10 * time.Second,
+		WriteTimeout:               15 * time.Second,
+		IdleTimeout:                60 * time.Second,
+		ShutdownTimeout:            10 * time.Second,
+		ToolRegistryPath:           "examples/config/tools.json",
+		AgentConfigPath:            testAgentConfigPath,
+		PolicyConfigPath:           testPolicyConfigPath,
+		ReviewerConfigPath:         testReviewerConfigPath,
+		ResourceOwnershipBackend:   OwnershipBackendStatic,
+		ResourceOwnershipPath:      testOwnershipConfigPath,
+		ApprovalAuditBackend:       ApprovalAuditBackendMemory,
+		ApprovalAuditSchemaTimeout: 5 * time.Second,
+		ApprovalAuditVerifyTimeout: 30 * time.Second,
+		ApprovalAuditQueryTimeout:  5 * time.Second,
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)
@@ -87,37 +90,43 @@ func TestLoadEmptyValuesKeepDefaults(t *testing.T) {
 
 func TestLoadOverrides(t *testing.T) {
 	got, err := Load(lookupFrom(map[string]string{
-		EnvHTTPAddr:              "127.0.0.1:9090",
-		EnvLogLevel:              "DEBUG",
-		EnvReadHeaderTimeout:     "1s",
-		EnvReadTimeout:           "2s",
-		EnvWriteTimeout:          "3s",
-		EnvIdleTimeout:           "4m",
-		EnvShutdownTimeout:       "500ms",
-		EnvToolRegistryPath:      "/etc/sentinelapi/tools.json",
-		EnvAgentConfigPath:       "/etc/sentinelapi/agents.json",
-		EnvPolicyConfigPath:      "/etc/sentinelapi/policy.json",
-		EnvReviewerConfigPath:    "/etc/sentinelapi/reviewers.json",
-		EnvResourceOwnershipPath: "/etc/sentinelapi/ownership.json",
+		EnvHTTPAddr:                   "127.0.0.1:9090",
+		EnvLogLevel:                   "DEBUG",
+		EnvReadHeaderTimeout:          "1s",
+		EnvReadTimeout:                "2s",
+		EnvWriteTimeout:               "3s",
+		EnvIdleTimeout:                "4m",
+		EnvShutdownTimeout:            "500ms",
+		EnvToolRegistryPath:           "/etc/sentinelapi/tools.json",
+		EnvAgentConfigPath:            "/etc/sentinelapi/agents.json",
+		EnvPolicyConfigPath:           "/etc/sentinelapi/policy.json",
+		EnvReviewerConfigPath:         "/etc/sentinelapi/reviewers.json",
+		EnvResourceOwnershipPath:      "/etc/sentinelapi/ownership.json",
+		EnvApprovalAuditSchemaTimeout: "7s",
+		EnvApprovalAuditVerifyTimeout: "45s",
+		EnvApprovalAuditQueryTimeout:  "3s",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
 	want := Config{
-		HTTPAddr:                 "127.0.0.1:9090",
-		LogLevel:                 slog.LevelDebug,
-		ReadHeaderTimeout:        time.Second,
-		ReadTimeout:              2 * time.Second,
-		WriteTimeout:             3 * time.Second,
-		IdleTimeout:              4 * time.Minute,
-		ShutdownTimeout:          500 * time.Millisecond,
-		ToolRegistryPath:         "/etc/sentinelapi/tools.json",
-		AgentConfigPath:          "/etc/sentinelapi/agents.json",
-		PolicyConfigPath:         "/etc/sentinelapi/policy.json",
-		ReviewerConfigPath:       "/etc/sentinelapi/reviewers.json",
-		ResourceOwnershipBackend: OwnershipBackendStatic,
-		ResourceOwnershipPath:    "/etc/sentinelapi/ownership.json",
-		ApprovalAuditBackend:     ApprovalAuditBackendMemory,
+		HTTPAddr:                   "127.0.0.1:9090",
+		LogLevel:                   slog.LevelDebug,
+		ReadHeaderTimeout:          time.Second,
+		ReadTimeout:                2 * time.Second,
+		WriteTimeout:               3 * time.Second,
+		IdleTimeout:                4 * time.Minute,
+		ShutdownTimeout:            500 * time.Millisecond,
+		ToolRegistryPath:           "/etc/sentinelapi/tools.json",
+		AgentConfigPath:            "/etc/sentinelapi/agents.json",
+		PolicyConfigPath:           "/etc/sentinelapi/policy.json",
+		ReviewerConfigPath:         "/etc/sentinelapi/reviewers.json",
+		ResourceOwnershipBackend:   OwnershipBackendStatic,
+		ResourceOwnershipPath:      "/etc/sentinelapi/ownership.json",
+		ApprovalAuditBackend:       ApprovalAuditBackendMemory,
+		ApprovalAuditSchemaTimeout: 7 * time.Second,
+		ApprovalAuditVerifyTimeout: 45 * time.Second,
+		ApprovalAuditQueryTimeout:  3 * time.Second,
 	}
 	if got != want {
 		t.Fatalf("Load() = %+v, want %+v", got, want)
@@ -162,6 +171,9 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"negative write timeout", map[string]string{EnvWriteTimeout: "-5s"}, EnvWriteTimeout},
 		{"duration without unit", map[string]string{EnvIdleTimeout: "30"}, EnvIdleTimeout},
 		{"zero shutdown timeout", map[string]string{EnvShutdownTimeout: "0"}, EnvShutdownTimeout},
+		{"zero schema timeout", map[string]string{EnvApprovalAuditSchemaTimeout: "0s"}, EnvApprovalAuditSchemaTimeout},
+		{"negative verify timeout", map[string]string{EnvApprovalAuditVerifyTimeout: "-1s"}, EnvApprovalAuditVerifyTimeout},
+		{"malformed query timeout", map[string]string{EnvApprovalAuditQueryTimeout: "later"}, EnvApprovalAuditQueryTimeout},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
