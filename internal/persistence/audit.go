@@ -135,27 +135,11 @@ func (s *Store) SnapshotContext(ctx context.Context) (records []audit.Record, er
 	}()
 	records = make([]audit.Record, 0)
 	for rows.Next() {
-		var sequence int64
-		var at time.Time
-		var eventType, approvalID, agentID, toolName, fingerprint, reviewerID, reason, previous, hash string
-		if err := rows.Scan(&sequence, &at, &eventType, &approvalID, &agentID, &toolName,
-			&fingerprint, &reviewerID, &reason, &previous, &hash); err != nil {
+		record, err := scanAuditRecord(rows)
+		if err != nil {
 			return nil, audit.ErrUnavailable
 		}
-		if sequence <= 0 {
-			return nil, audit.ErrUnavailable
-		}
-		records = append(records, audit.Record{
-			Sequence: uint64(sequence),
-			At:       at.UTC(),
-			Event: audit.Event{
-				Type: audit.EventType(eventType), ApprovalID: approvalID, AgentID: agentID,
-				ToolName: toolName, ActionFingerprint: fingerprint, ReviewerID: reviewerID,
-				ReasonCode: audit.ReasonCode(reason),
-			},
-			PreviousHash: previous,
-			Hash:         hash,
-		})
+		records = append(records, record)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, audit.ErrUnavailable
@@ -232,32 +216,100 @@ func (s *Store) LenContext(ctx context.Context) (int, error) {
 }
 
 // VerifyContext verifies the complete durable chain against the chain head.
-func (s *Store) VerifyContext(ctx context.Context) error {
-	records, err := s.SnapshotContext(ctx)
-	if err != nil {
-		return err
+func scanAuditRecord(row scanner) (audit.Record, error) {
+	var sequence int64
+	var at time.Time
+	var eventType, approvalID, agentID, toolName, fingerprint, reviewerID, reason, previous, hash string
+	if err := row.Scan(&sequence, &at, &eventType, &approvalID, &agentID, &toolName,
+		&fingerprint, &reviewerID, &reason, &previous, &hash); err != nil {
+		return audit.Record{}, err
 	}
-	if err := audit.Verify(records); err != nil {
+	if sequence <= 0 {
+		return audit.Record{}, ErrUnavailable
+	}
+	return audit.Record{
+		Sequence: uint64(sequence),
+		At:       at.UTC(),
+		Event: audit.Event{
+			Type: audit.EventType(eventType), ApprovalID: approvalID, AgentID: agentID,
+			ToolName: toolName, ActionFingerprint: fingerprint, ReviewerID: reviewerID,
+			ReasonCode: audit.ReasonCode(reason),
+		},
+		PreviousHash: previous,
+		Hash:         hash,
+	}, nil
+}
+
+// VerifyContext streams the complete durable chain through the incremental
+// verifier and compares it with the singleton head in one repeatable-read
+// snapshot.
+func (s *Store) VerifyContext(ctx context.Context) error {
+	if !s.Available() {
+		return audit.ErrUnavailable
+	}
+	opCtx, cancel, err := s.operationContext(ctx)
+	if err != nil {
+		return audit.ErrUnavailable
+	}
+	defer cancel()
+	tx, err := s.db.BeginTx(opCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return audit.ErrUnavailable
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(opCtx,
+		`SELECT sequence, at, type, approval_id, agent_id, tool_name,
+		        action_fingerprint, reviewer_id, reason_code, previous_hash, hash
+		 FROM public.audit_events ORDER BY sequence`)
+	if err != nil {
+		return audit.ErrUnavailable
+	}
+	defer rows.Close()
+	verifier := audit.NewVerifier()
+	for rows.Next() {
+		record, err := scanAuditRecord(rows)
+		if err != nil {
+			return audit.ErrUnavailable
+		}
+		if err := verifier.Add(record); err != nil {
+			return fmt.Errorf("%w: persisted chain", audit.ErrTampered)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return audit.ErrUnavailable
+	}
+	if err := rows.Close(); err != nil {
+		return audit.ErrUnavailable
+	}
+	if err := verifier.Finish(); err != nil {
 		return fmt.Errorf("%w: persisted chain", audit.ErrTampered)
 	}
+
 	var headRows int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM public.audit_chain_head`).Scan(&headRows); err != nil {
+	if err := tx.QueryRowContext(opCtx, `SELECT count(*) FROM public.audit_chain_head`).Scan(&headRows); err != nil {
 		return audit.ErrUnavailable
 	}
 	if headRows != 1 {
 		return fmt.Errorf("%w: chain head is not a singleton", audit.ErrTampered)
 	}
-	head, ok, err := s.HeadContext(ctx)
-	if err != nil {
-		return err
+	var headSequence int64
+	var headHash string
+	if err := tx.QueryRowContext(opCtx,
+		`SELECT sequence, hash FROM public.audit_chain_head WHERE id = 1`).Scan(&headSequence, &headHash); err != nil {
+		return audit.ErrUnavailable
 	}
-	if len(records) == 0 {
-		if ok {
-			return fmt.Errorf("%w: empty chain has a head", audit.ErrTampered)
+	if headSequence < 0 {
+		return audit.ErrUnavailable
+	}
+	finalSequence, finalHash, ok := verifier.Head()
+	if !ok {
+		if headSequence != 0 || headHash != audit.GenesisHash {
+			return fmt.Errorf("%w: empty chain has an invalid head", audit.ErrTampered)
 		}
 		return nil
 	}
-	if !ok || head.Sequence != records[len(records)-1].Sequence || head.Hash != records[len(records)-1].Hash {
+	if headSequence != int64(finalSequence) || headHash != finalHash {
 		return fmt.Errorf("%w: chain head mismatch", audit.ErrTampered)
 	}
 	return nil

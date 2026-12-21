@@ -240,31 +240,13 @@ func (l *Ledger) VerifyContext(ctx context.Context) error {
 // trusts the expected head, length or checkpoint. Verify also cannot protect
 // against an attacker who replaces both the entire chain and the trusted head.
 func Verify(records []Record) error {
-	previous := GenesisHash
-	for i := range records {
-		rec := records[i]
-		if rec.Sequence != uint64(i)+1 {
-			return fmt.Errorf("%w: sequence", ErrTampered)
+	verifier := NewVerifier()
+	for _, record := range records {
+		if err := verifier.Add(record); err != nil {
+			return err
 		}
-		if rec.At.IsZero() || rec.At.Location() != time.UTC {
-			return fmt.Errorf("%w: timestamp", ErrTampered)
-		}
-		if err := rec.Event.Validate(); err != nil {
-			return fmt.Errorf("%w: event metadata", ErrTampered)
-		}
-		if rec.PreviousHash != previous {
-			return fmt.Errorf("%w: previous hash", ErrTampered)
-		}
-		if !validHash(rec.Hash) {
-			return fmt.Errorf("%w: hash format", ErrTampered)
-		}
-		want, err := hashRecord(rec)
-		if err != nil || want != rec.Hash {
-			return fmt.Errorf("%w: record hash", ErrTampered)
-		}
-		previous = rec.Hash
 	}
-	return nil
+	return verifier.Finish()
 }
 
 var (
