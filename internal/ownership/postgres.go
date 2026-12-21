@@ -508,6 +508,21 @@ func (p *PostgresProvider) Owner(ctx context.Context, resource ResourceRef) (str
 	return owner, nil
 }
 
+// PingContext checks the runtime connection pool without exposing driver
+// details.
+func (p *PostgresProvider) PingContext(ctx context.Context) error {
+	if p == nil || p.db == nil {
+		return ErrUnavailable
+	}
+	if ctx == nil {
+		return fmt.Errorf("%w: nil context", ErrUnavailable)
+	}
+	if err := p.db.PingContext(ctx); err != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
 // Close closes the connection pool. It is safe on a nil provider.
 func (p *PostgresProvider) Close() error {
 	if p == nil || p.db == nil {

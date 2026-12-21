@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"sort"
 	"strconv"
 	"time"
 
@@ -16,11 +15,7 @@ import (
 	"github.com/MuhammadBilal561/sentinelapi/internal/reviewers"
 )
 
-const (
-	defaultApprovalListLimit = 20
-	maxApprovalListLimit     = 100
-	maxDecisionBodyBytes     = 4 << 10
-)
+const maxDecisionBodyBytes = 4 << 10
 
 type approvalHandlers struct {
 	approvals *approval.Manager
@@ -72,17 +67,20 @@ func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-func summarize(a approval.Approval) approvalSummary {
+func summarizeFields(id, agentID, toolName string, toolVersion int, toolRisk, status string, createdAt, expiresAt time.Time) approvalSummary {
 	return approvalSummary{
-		ID:          a.ID,
-		AgentID:     a.AgentID,
-		ToolName:    a.ToolName,
-		ToolVersion: a.ToolVersion,
-		ToolRisk:    string(a.ToolRisk),
-		Status:      string(a.Status),
-		CreatedAt:   formatTime(a.CreatedAt),
-		ExpiresAt:   formatTime(a.ExpiresAt),
+		ID: id, AgentID: agentID, ToolName: toolName, ToolVersion: toolVersion,
+		ToolRisk: toolRisk, Status: status,
+		CreatedAt: formatTime(createdAt), ExpiresAt: formatTime(expiresAt),
 	}
+}
+
+func summarize(a approval.Approval) approvalSummary {
+	return summarizeFields(a.ID, a.AgentID, a.ToolName, a.ToolVersion, string(a.ToolRisk), string(a.Status), a.CreatedAt, a.ExpiresAt)
+}
+
+func summarizePage(a approval.Summary) approvalSummary {
+	return summarizeFields(a.ID, a.AgentID, a.ToolName, a.ToolVersion, string(a.ToolRisk), string(a.Status), a.CreatedAt, a.ExpiresAt)
 }
 
 func detailOf(a approval.Approval) approvalDetail {
@@ -111,45 +109,28 @@ func (h *approvalHandlers) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	list, err := h.approvals.ListSummariesContext(r.Context())
+	scope, _ := h.authz.ScopeFor(principal)
+	page, err := h.approvals.ListPageContext(r.Context(), approval.ListOptions{
+		AgentScope: scope.Agents,
+		ToolScope:  scope.Tools,
+		Status:     opts.Status,
+		AgentID:    opts.AgentID,
+		ToolName:   opts.ToolName,
+		Cursor:     opts.Cursor,
+		Limit:      opts.Limit,
+	})
 	if err != nil {
 		writeApprovalError(w, r, err)
 		return
 	}
-	var scoped []approval.Approval
-	for _, a := range list {
-		if h.authz.Authorize(principal, a.AgentID, a.ToolName) != nil {
-			continue
-		}
-		if opts.Status != "" && a.Status != opts.Status {
-			continue
-		}
-		if opts.AgentID != "" && a.AgentID != opts.AgentID {
-			continue
-		}
-		if opts.ToolName != "" && a.ToolName != opts.ToolName {
-			continue
-		}
-		if opts.Cursor != "" && a.ID <= opts.Cursor {
-			continue
-		}
-		scoped = append(scoped, a)
-	}
-	sort.Slice(scoped, func(i, j int) bool { return scoped[i].ID < scoped[j].ID })
-
-	next := ""
-	if len(scoped) > opts.Limit {
-		scoped = scoped[:opts.Limit]
-		next = scoped[len(scoped)-1].ID
-	}
-	out := make([]approvalSummary, len(scoped))
-	for i, a := range scoped {
-		out[i] = summarize(a)
+	out := make([]approvalSummary, len(page.Approvals))
+	for i, a := range page.Approvals {
+		out[i] = summarizePage(a)
 	}
 	writeJSON(w, http.StatusOK, approvalListBody{
 		RequestID:  RequestIDFromContext(r.Context()),
 		Approvals:  out,
-		NextCursor: next,
+		NextCursor: page.NextCursor,
 	})
 }
 
@@ -281,7 +262,7 @@ func writeApprovalError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func parseApprovalListOptions(r *http.Request) (approvalListOptions, error) {
-	opts := approvalListOptions{Limit: defaultApprovalListLimit}
+	opts := approvalListOptions{Limit: approval.DefaultListLimit}
 	allowed := map[string]bool{
 		"status": true, "agent_id": true, "tool_name": true, "limit": true, "cursor": true,
 	}
@@ -308,7 +289,7 @@ func parseApprovalListOptions(r *http.Request) (approvalListOptions, error) {
 			opts.ToolName = value
 		case "limit":
 			n, err := strconv.Atoi(value)
-			if err != nil || n < 1 || n > maxApprovalListLimit {
+			if err != nil || n < 1 || n > approval.MaxListLimit {
 				return approvalListOptions{}, errors.New("invalid limit")
 			}
 			opts.Limit = n

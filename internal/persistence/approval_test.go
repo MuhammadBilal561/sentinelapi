@@ -1,6 +1,7 @@
 package persistence
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -79,5 +80,28 @@ func TestScanApprovalBinding(t *testing.T) {
 	}, false)
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("malformed binding error = %v", err)
+	}
+}
+
+func TestStoreListPageValidatesBeforeDatabase(t *testing.T) {
+	store := &Store{}
+	page, err := store.ListPage(context.Background(), approval.ListOptions{})
+	if err != nil || len(page.Approvals) != 0 {
+		t.Fatalf("empty scope = %+v, %v", page, err)
+	}
+	if _, err := store.ListPage(context.Background(), approval.ListOptions{
+		AgentScope: []string{"support_bot"}, ToolScope: []string{"payments.refund"}, Limit: approval.MaxListLimit + 1,
+	}); !errors.Is(err, approval.ErrInvalidListOptions) {
+		t.Fatalf("oversized limit error = %v", err)
+	}
+	if _, err := store.ListPage(context.Background(), approval.ListOptions{
+		AgentScope: []string{"Bad Agent"}, ToolScope: []string{"payments.refund"},
+	}); !errors.Is(err, approval.ErrInvalidScope) {
+		t.Fatalf("invalid scope error = %v", err)
+	}
+	if _, err := store.ListPage(context.Background(), approval.ListOptions{
+		AgentScope: []string{"support_bot"}, ToolScope: []string{"payments.refund"},
+	}); !errors.Is(err, approval.ErrUnavailable) {
+		t.Fatalf("nil database error = %v", err)
 	}
 }

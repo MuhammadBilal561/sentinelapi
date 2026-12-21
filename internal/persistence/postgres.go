@@ -52,6 +52,21 @@ func NewPostgresStore(ctx context.Context, cfg ownership.PostgresConfig) (*Store
 // Available reports whether the store has a database.
 func (s *Store) Available() bool { return s != nil && s.db != nil }
 
+// PingContext checks the runtime connection pool without exposing driver
+// details.
+func (s *Store) PingContext(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return ErrUnavailable
+	}
+	if ctx == nil {
+		return fmt.Errorf("%w: nil context", ErrUnavailable)
+	}
+	if err := s.db.PingContext(ctx); err != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
 // Close closes the connection pool.
 func (s *Store) Close() error {
 	if s == nil || s.db == nil {

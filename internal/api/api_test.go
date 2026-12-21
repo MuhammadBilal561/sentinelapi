@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 var requestIDPattern = regexp.MustCompile(`^req_[0-9a-f]{16}$`)
@@ -102,7 +103,8 @@ func TestReadyzFailingCheckIsNotReadyAndNotLeaked(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 
-	health := NewHealth(logger, func(context.Context) error { return errors.New(secretCause) })
+	health := NewHealth(logger)
+	health.AddCheck("approval_audit_postgres", func(context.Context) error { return errors.New(secretCause) })
 	health.SetReady(true)
 	rec := do(NewHandler(Options{Logger: logger, Health: health}), http.MethodGet, "/readyz")
 
@@ -115,8 +117,11 @@ func TestReadyzFailingCheckIsNotReadyAndNotLeaked(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "password") {
 		t.Fatalf("response leaked check error: %q", rec.Body.String())
 	}
-	if !strings.Contains(logs.String(), secretCause) {
-		t.Fatalf("cause should be logged for operators, logs: %s", logs.String())
+	if strings.Contains(logs.String(), secretCause) {
+		t.Fatalf("logs leaked the dependency error: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "approval_audit_postgres") {
+		t.Fatalf("logs do not name the failed dependency: %s", logs.String())
 	}
 }
 
@@ -301,5 +306,65 @@ func TestAccessLogDoesNotRecordSensitiveRequestData(t *testing.T) {
 		if !strings.Contains(out, field) {
 			t.Errorf("access log missing %s: %s", field, out)
 		}
+	}
+}
+
+func TestReadyzRecoversAfterDependencyFailure(t *testing.T) {
+	fail := true
+	health := NewHealth(nil)
+	health.AddCheck("approval_audit_postgres", func(context.Context) error {
+		if fail {
+			return errors.New("dependency down")
+		}
+		return nil
+	})
+	health.SetReady(true)
+	handler := newTestHandler(t, health)
+	if rec := do(handler, http.MethodGet, "/readyz"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("failed dependency status = %d, want 503", rec.Code)
+	}
+	fail = false
+	if rec := do(handler, http.MethodGet, "/readyz"); rec.Code != http.StatusOK {
+		t.Fatalf("recovered dependency status = %d, want 200", rec.Code)
+	}
+}
+
+func TestReadyzMultipleChecksAndLiveness(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	calls := 0
+	health := NewHealth(logger)
+	health.AddCheck("resource_ownership_postgres", func(context.Context) error { calls++; return nil })
+	health.AddCheck("approval_audit_postgres", func(context.Context) error { return errors.New("secret sql detail") })
+	health.SetReady(true)
+	handler := NewHandler(Options{Logger: logger, Health: health})
+	if rec := do(handler, http.MethodGet, "/readyz"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz status = %d, want 503", rec.Code)
+	}
+	if calls != 1 {
+		t.Fatalf("first dependency calls = %d, want 1", calls)
+	}
+	if rec := do(handler, http.MethodGet, "/healthz"); rec.Code != http.StatusOK {
+		t.Fatalf("healthz status = %d, want 200", rec.Code)
+	}
+	if strings.Contains(logs.String(), "secret sql detail") || !strings.Contains(logs.String(), "approval_audit_postgres") {
+		t.Fatalf("readiness logs = %s", logs.String())
+	}
+}
+
+func TestReadyzHonorsRequestCancellation(t *testing.T) {
+	health := NewHealth(nil)
+	health.AddCheck("slow_dependency", func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	health.SetReady(true)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	NewHandler(Options{Health: health}).ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
 	}
 }
