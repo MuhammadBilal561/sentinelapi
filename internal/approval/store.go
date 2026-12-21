@@ -15,6 +15,7 @@ type Store interface {
 	Create(ctx context.Context, a Approval, event audit.Event) (Approval, error)
 	Get(ctx context.Context, id string) (Approval, error)
 	ListSummaries(ctx context.Context) ([]Approval, error)
+	ListPage(ctx context.Context, options ListOptions) (ListPage, error)
 	Approve(ctx context.Context, id string, reviewer Reviewer, now time.Time) (Approval, error)
 	Reject(ctx context.Context, id string, reviewer Reviewer, now time.Time) (Approval, error)
 	Expire(ctx context.Context, id string, now time.Time) (Approval, error)

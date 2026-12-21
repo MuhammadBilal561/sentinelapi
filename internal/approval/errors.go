@@ -31,6 +31,12 @@ var (
 	// ErrInvalidBinding means the trusted authorization-binding context is invalid.
 	ErrInvalidBinding = errors.New("approval: invalid authorization binding")
 
+	// ErrInvalidScope means a reviewer scope value is malformed.
+	ErrInvalidScope = errors.New("approval: invalid reviewer scope")
+
+	// ErrInvalidListOptions means a listing filter, cursor or limit is invalid.
+	ErrInvalidListOptions = errors.New("approval: invalid listing options")
+
 	// ErrReviewDataTooLarge means the configured review fields exceed the
 	// bounded snapshot size.
 	ErrReviewDataTooLarge = errors.New("approval: review data too large")

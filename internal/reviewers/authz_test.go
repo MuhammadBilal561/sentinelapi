@@ -80,3 +80,65 @@ func TestNewAuthorizerRejectsInvalidScopes(t *testing.T) {
 		})
 	}
 }
+
+func TestScopeForMatchesAuthorizeAndReturnsCopies(t *testing.T) {
+	principal := reviewerPrincipal(t, "reviewer_one")
+	authorizer, err := NewAuthorizer(map[string]Scope{
+		"reviewer_one": {Agents: []string{"support_bot", "reader_bot"}, Tools: []string{"payments.refund", "orders.lookup"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, ok := authorizer.ScopeFor(principal)
+	if !ok || len(scope.Agents) != 2 || len(scope.Tools) != 2 {
+		t.Fatalf("scope = %+v, %v", scope, ok)
+	}
+	for _, agent := range []string{"support_bot", "reader_bot", "admin_bot"} {
+		for _, tool := range []string{"payments.refund", "orders.lookup", "accounts.close"} {
+			authorized := authorizer.Authorize(principal, agent, tool) == nil
+			agentAllowed, toolAllowed := false, false
+			for _, a := range scope.Agents {
+				if a == agent {
+					agentAllowed = true
+				}
+			}
+			for _, tl := range scope.Tools {
+				if tl == tool {
+					toolAllowed = true
+				}
+			}
+			scoped := agentAllowed && toolAllowed
+			if authorized != scoped {
+				t.Fatalf("Authorize(%s,%s) = %v, ScopeFor = %v", agent, tool, authorized, scoped)
+			}
+		}
+	}
+	scope.Agents[0] = "tampered"
+	scope.Tools[0] = "tampered"
+	again, _ := authorizer.ScopeFor(principal)
+	if again.Agents[0] == "tampered" || again.Tools[0] == "tampered" {
+		t.Fatal("ScopeFor returned aliased slices")
+	}
+}
+
+func TestScopeForFailsClosed(t *testing.T) {
+	principal := reviewerPrincipal(t, "reviewer_one")
+	if _, ok := (*Authorizer)(nil).ScopeFor(principal); ok {
+		t.Fatal("nil authorizer returned a scope")
+	}
+	authorizer, err := NewAuthorizer(map[string]Scope{"reviewer_one": {Agents: []string{"support_bot"}, Tools: []string{"payments.refund"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := authorizer.ScopeFor(Principal{}); ok {
+		t.Fatal("zero principal returned a scope")
+	}
+	empty := &Authorizer{grants: map[string]scopeSet{"reviewer_one": {agents: map[string]struct{}{}, tools: map[string]struct{}{}}}}
+	scope, ok := empty.ScopeFor(principal)
+	if !ok || len(scope.Agents) != 0 || len(scope.Tools) != 0 {
+		t.Fatalf("empty scope = %+v, %v", scope, ok)
+	}
+	if empty.Authorize(principal, "support_bot", "payments.refund") == nil {
+		t.Fatal("empty scope authorized access")
+	}
+}

@@ -39,6 +39,11 @@ const (
 	approvalCapacity = 10_000
 )
 
+type readinessDependency struct {
+	name  string
+	check api.ReadinessCheck
+}
+
 const (
 	exitOK      = 0
 	exitRuntime = 1
@@ -108,6 +113,7 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 	logger.Info("reviewer configuration loaded", "path", cfg.ReviewerConfigPath,
 		"reviewers", reviewerDir.Reviewers(), "keys", reviewerDir.Keys())
 
+	var readinessDependencies []readinessDependency
 	var resourceOwnership ownership.Provider
 	var closeOwnership func() error
 	switch ownership.Backend(cfg.ResourceOwnershipBackend) {
@@ -130,6 +136,7 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 		}
 		resourceOwnership = postgresProvider
 		closeOwnership = postgresProvider.Close
+		readinessDependencies = append(readinessDependencies, readinessDependency{name: "resource_ownership_postgres", check: postgresProvider.PingContext})
 		logger.Info("resource ownership database ready", "backend", "postgres")
 	default:
 		logger.Error("invalid resource ownership backend")
@@ -169,6 +176,7 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 			ledger, err = audit.New(audit.Config{Backend: store})
 			if err == nil {
 				approvals, err = approval.New(approval.Config{Capacity: approvalCapacity, Audit: ledger, Store: store})
+				readinessDependencies = append(readinessDependencies, readinessDependency{name: "approval_audit_postgres", check: store.PingContext})
 			}
 		}
 	default:
@@ -192,6 +200,9 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 	}
 
 	health := api.NewHealth(logger)
+	for _, dependency := range readinessDependencies {
+		health.AddCheck(dependency.name, dependency.check)
+	}
 	srv := &http.Server{
 		Handler: api.NewHandler(api.Options{
 			Logger:        logger,

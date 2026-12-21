@@ -178,6 +178,79 @@ func (s *Store) ListSummaries(ctx context.Context) (out []approval.Approval, err
 	return out, nil
 }
 
+// ApprovalListPageSQL is the bounded durable listing query. Its first two
+// parameters are trusted reviewer scopes; later parameters are optional
+// narrowing filters, a cursor and Limit+1.
+const ApprovalListPageSQL = `SELECT ` + approvalSummaryColumns + `
+	FROM public.approval_records
+	WHERE agent_id = ANY($1::text[])
+	  AND tool_name = ANY($2::text[])
+	  AND ($3::text IS NULL OR status = $3)
+	  AND ($4::text IS NULL OR agent_id = $4)
+	  AND ($5::text IS NULL OR tool_name = $5)
+	  AND ($6::text IS NULL OR id > $6)
+	ORDER BY id
+	LIMIT $7`
+
+// ListPage returns a bounded reviewer-scoped page from PostgreSQL.
+func (s *Store) ListPage(ctx context.Context, options approval.ListOptions) (page approval.ListPage, err error) {
+	options, err = options.Normalize()
+	if err != nil {
+		return approval.ListPage{}, err
+	}
+	if len(options.AgentScope) == 0 || len(options.ToolScope) == 0 {
+		return approval.ListPage{Approvals: []approval.Summary{}}, nil
+	}
+	if !s.Available() {
+		return approval.ListPage{}, approval.ErrUnavailable
+	}
+	opCtx, cancel, err := s.operationContext(ctx)
+	if err != nil {
+		return approval.ListPage{}, approval.ErrUnavailable
+	}
+	defer cancel()
+
+	var status, agentID, toolName, cursor any
+	if options.Status != "" {
+		status = string(options.Status)
+	}
+	if options.AgentID != "" {
+		agentID = options.AgentID
+	}
+	if options.ToolName != "" {
+		toolName = options.ToolName
+	}
+	if options.Cursor != "" {
+		cursor = options.Cursor
+	}
+	rows, err := s.db.QueryContext(opCtx, ApprovalListPageSQL,
+		options.AgentScope, options.ToolScope, status, agentID, toolName, cursor, options.Limit+1)
+	if err != nil {
+		return approval.ListPage{}, approval.ErrUnavailable
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			page = approval.ListPage{}
+			err = approval.ErrUnavailable
+		}
+	}()
+	page.Approvals = make([]approval.Summary, 0, options.Limit+1)
+	for rows.Next() {
+		a, scanErr := scanApproval(rows, false)
+		if scanErr != nil {
+			return approval.ListPage{}, approval.ErrUnavailable
+		}
+		page.Approvals = append(page.Approvals, a.Summary())
+	}
+	if err := rows.Err(); err != nil {
+		return approval.ListPage{}, approval.ErrUnavailable
+	}
+	if len(page.Approvals) > options.Limit {
+		page.Approvals = page.Approvals[:options.Limit]
+		page.NextCursor = page.Approvals[len(page.Approvals)-1].ID
+	}
+	return page, nil
+}
 func (s *Store) Approve(ctx context.Context, id string, reviewer approval.Reviewer, now time.Time) (approval.Approval, error) {
 	if reviewer.IsZero() {
 		return approval.Approval{}, approval.ErrInvalidReviewer

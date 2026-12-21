@@ -3,6 +3,7 @@ package reviewers
 import (
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/MuhammadBilal561/sentinelapi/internal/authn"
 )
@@ -81,6 +82,32 @@ func (a *Authorizer) Authorize(p Principal, agentID, toolName string) error {
 		return ErrDenied
 	}
 	return nil
+}
+
+// ScopeFor returns defensive copies of the agent and tool grants for an
+// authenticated reviewer. It never derives scope from request parameters.
+// ok is false for a zero principal, a nil authorizer or a reviewer without a
+// grant. An existing grant may be empty; callers must treat an empty scope as
+// deny-all, matching Authorize.
+func (a *Authorizer) ScopeFor(p Principal) (Scope, bool) {
+	if a == nil || p.IsZero() {
+		return Scope{}, false
+	}
+	set, ok := a.grants[p.ReviewerID()]
+	if !ok {
+		return Scope{}, false
+	}
+	agents := make([]string, 0, len(set.agents))
+	for agent := range set.agents {
+		agents = append(agents, agent)
+	}
+	tools := make([]string, 0, len(set.tools))
+	for tool := range set.tools {
+		tools = append(tools, tool)
+	}
+	sort.Strings(agents)
+	sort.Strings(tools)
+	return Scope{Agents: agents, Tools: tools}, true
 }
 
 // Reviewers returns the number of reviewers with a scope.
