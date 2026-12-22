@@ -293,7 +293,7 @@ func applyDurableMigration(t *testing.T, adminDSN string) {
 		t.Fatal("cannot connect to the PostgreSQL test database for durable migration")
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	for _, name := range []string{"0002_durable_approval_audit.sql", "0003_approval_authorization_binding.sql"} {
+	for _, name := range []string{"0002_durable_approval_audit.sql", "0003_approval_authorization_binding.sql", "0004_audit_v3_tenant_attribution.sql"} {
 		migration, err := os.ReadFile(filepath.Join(repoRoot(), "migrations", name))
 		if err != nil {
 			t.Fatal(err)

@@ -1606,3 +1606,124 @@ func TestDurableStartupTimeoutSeparation(t *testing.T) {
 		}
 	})
 }
+
+func TestDurableAuditVersionMetadataAndGuard(t *testing.T) {
+	h := newDurableHarness(t)
+	h.reset(t)
+	ctx := context.Background()
+	_, ledger, store := h.open(t, newDurableClock())
+	event := audit.Event{
+		Type: audit.EventPolicyAllowed, AgentID: "support_bot", ToolName: "payments.refund",
+		ActionFingerprint: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+		ReasonCode:        audit.ReasonAllowed,
+	}
+	if _, err := ledger.AppendContext(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	head, ok, err := ledger.HeadContext(ctx)
+	if err != nil || !ok {
+		t.Fatalf("head = %+v, %v, %v", head, ok, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	v3 := audit.Record{
+		Sequence: head.Sequence + 1, FormatVersion: audit.FormatV3,
+		At: time.Now().UTC(), PreviousHash: head.Hash,
+		Event: audit.Event{
+			Type: audit.EventPolicyAllowed, AgentID: "support_bot", ToolName: "payments.refund",
+			TenantID: "t_acme", ActionFingerprint: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+			ReasonCode: audit.ReasonAllowed,
+		},
+	}
+	v3.Hash, err = audit.HashRecord(v3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminExec(t, h.admin, "insert v3 audit event", `INSERT INTO public.audit_events
+		(sequence, at, type, approval_id, agent_id, tool_name, action_fingerprint,
+		 reviewer_id, reason_code, previous_hash, hash, format_version, tenant_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		int64(v3.Sequence), v3.At, string(v3.Event.Type), v3.Event.ApprovalID, v3.Event.AgentID,
+		v3.Event.ToolName, v3.Event.ActionFingerprint, v3.Event.ReviewerID, string(v3.Event.ReasonCode),
+		v3.PreviousHash, v3.Hash, int64(v3.FormatVersion), v3.Event.TenantID)
+	adminExec(t, h.admin, "advance v3 head", `UPDATE public.audit_chain_head SET sequence = $1, hash = $2, format_version = 3 WHERE id = 1`, int64(v3.Sequence), v3.Hash)
+
+	_, reopenedLedger, reopenedStore := h.open(t, newDurableClock())
+	defer reopenedStore.Close()
+	if err := reopenedLedger.VerifyContext(ctx); err != nil {
+		t.Fatalf("mixed chain verification: %v", err)
+	}
+	var before int
+	if err := h.admin.QueryRow(`SELECT count(*) FROM public.audit_events`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopenedLedger.AppendContext(ctx, event); !errors.Is(err, audit.ErrUnavailable) {
+		t.Fatalf("v2 append after v3 error = %v, want ErrUnavailable", err)
+	}
+	var after int
+	if err := h.admin.QueryRow(`SELECT count(*) FROM public.audit_events`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatalf("rejected append changed event count: %d -> %d", before, after)
+	}
+}
+
+func TestDurableStartupRejectsAuditVersionSchema(t *testing.T) {
+	h := newDurableHarness(t)
+	h.reset(t)
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T)
+	}{
+		{"missing format constraint", func(t *testing.T) {
+			if _, err := h.admin.Exec(`ALTER TABLE public.audit_events DROP CONSTRAINT audit_events_format_version_ck`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"incorrect format constraint", func(t *testing.T) {
+			if _, err := h.admin.Exec(`ALTER TABLE public.audit_events DROP CONSTRAINT audit_events_format_version_ck`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.admin.Exec(`ALTER TABLE public.audit_events ADD CONSTRAINT audit_events_format_version_ck CHECK (tenant_id IS NULL)`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"missing tenant constraint", func(t *testing.T) {
+			if _, err := h.admin.Exec(`ALTER TABLE public.audit_events DROP CONSTRAINT audit_events_tenant_id_ck`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"incorrect tenant constraint", func(t *testing.T) {
+			if _, err := h.admin.Exec(`ALTER TABLE public.audit_events DROP CONSTRAINT audit_events_tenant_id_ck`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.admin.Exec(`ALTER TABLE public.audit_events ADD CONSTRAINT audit_events_tenant_id_ck CHECK (agent_id IS NOT NULL)`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"missing event version trigger", func(t *testing.T) {
+			if _, err := h.admin.Exec(`DROP TRIGGER audit_event_version_guard ON public.audit_events`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() {
+				_, _ = h.admin.Exec(`ALTER TABLE public.audit_events DROP CONSTRAINT IF EXISTS audit_events_format_version_ck`)
+				_, _ = h.admin.Exec(`ALTER TABLE public.audit_events DROP CONSTRAINT IF EXISTS audit_events_tenant_id_ck`)
+				_, _ = h.admin.Exec(`DROP TRIGGER IF EXISTS audit_event_version_guard ON public.audit_events`)
+				applyDurableMigration(t, h.adminDSN)
+			})
+			tc.mutate(t)
+			store, err := persistence.NewPostgresStore(context.Background(), ownership.PostgresConfig{DatabaseURL: h.dsn})
+			if err == nil {
+				store.Close()
+				t.Fatal("startup accepted invalid audit version schema")
+			}
+		})
+	}
+}

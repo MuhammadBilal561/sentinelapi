@@ -10,9 +10,10 @@ import (
 // memory use is constant relative to chain length. The zero value verifies
 // from the fixed genesis hash.
 type Verifier struct {
-	count    uint64
-	previous string
-	failed   error
+	count      uint64
+	previous   string
+	lastFormat FormatVersion
+	failed     error
 }
 
 // NewVerifier returns an empty verifier positioned at the genesis hash.
@@ -33,6 +34,7 @@ func (v *Verifier) Add(rec Record) error {
 	if v.previous == "" {
 		v.previous = GenesisHash
 	}
+	rec = rec.normalized()
 	if v.count == ^uint64(0) {
 		return v.fail(fmt.Errorf("%w: sequence", ErrTampered))
 	}
@@ -43,7 +45,13 @@ func (v *Verifier) Add(rec Record) error {
 	if rec.At.IsZero() || rec.At.Location() != time.UTC {
 		return v.fail(fmt.Errorf("%w: timestamp", ErrTampered))
 	}
-	if err := rec.Event.Validate(); err != nil {
+	if !rec.FormatVersion.valid() || (v.lastFormat != 0 && rec.FormatVersion < v.lastFormat) {
+		return v.fail(fmt.Errorf("%w: format version", ErrTampered))
+	}
+	if err := rec.ValidateMetadata(); err != nil {
+		return v.fail(fmt.Errorf("%w: record metadata", ErrTampered))
+	}
+	if err := validateEventForVersion(rec.Event, rec.FormatVersion); err != nil {
 		return v.fail(fmt.Errorf("%w: event metadata", ErrTampered))
 	}
 	if rec.PreviousHash != v.previous {
@@ -58,6 +66,7 @@ func (v *Verifier) Add(rec Record) error {
 	}
 	v.count = expected
 	v.previous = rec.Hash
+	v.lastFormat = rec.FormatVersion
 	return nil
 }
 

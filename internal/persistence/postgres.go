@@ -158,11 +158,17 @@ type indexSpec struct {
 	columns []string
 }
 
+type triggerSpec struct {
+	function string
+	typeMask int64
+}
+
 type tableSpec struct {
 	columns          map[string]columnSpec
 	indexes          []indexSpec
 	checks           map[string][]string
 	checkExpressions map[string]string
+	triggers         map[string]triggerSpec
 }
 
 var durableTables = map[string]tableSpec{
@@ -201,7 +207,16 @@ var durableTables = map[string]tableSpec{
 			"agent_id": {"text", true}, "tool_name": {"text", true},
 			"action_fingerprint": {"text", true}, "reviewer_id": {"text", true},
 			"reason_code": {"text", true}, "previous_hash": {"text", true},
-			"hash": {"text", true},
+			"hash": {"text", true}, "format_version": {"smallint", true},
+			"tenant_id": {"text", false},
+		},
+		checks: map[string][]string{
+			"audit_events_format_version_ck": {"format_version"},
+			"audit_events_tenant_id_ck":      {"tenant_id"},
+			"audit_events_v2_tenant_ck":      {"format_version", "tenant_id"},
+		},
+		triggers: map[string]triggerSpec{
+			"audit_event_version_guard": {function: "audit_event_version_guard", typeMask: 1 | 2 | 4},
 		},
 		indexes: []indexSpec{
 			{unique: true, columns: []string{"sequence"}},
@@ -213,8 +228,15 @@ var durableTables = map[string]tableSpec{
 		columns: map[string]columnSpec{
 			"id": {"integer", true}, "sequence": {"bigint", true},
 			"hash": {"text", true}, "updated_at": {"timestamp with time zone", true},
+			"format_version": {"smallint", true},
 		},
 		indexes: []indexSpec{{unique: true, columns: []string{"id"}}},
+		checks: map[string][]string{
+			"audit_chain_head_format_version_ck": {"format_version"},
+		},
+		triggers: map[string]triggerSpec{
+			"audit_head_version_guard": {function: "audit_head_version_guard", typeMask: 1 | 2 | 16},
+		},
 	},
 }
 
@@ -231,6 +253,9 @@ func (s *Store) validateSchema(ctx context.Context) error {
 			return err
 		}
 		if err := validateChecks(ctx, s.db, oid, spec.checks, spec.checkExpressions); err != nil {
+			return err
+		}
+		if err := validateTriggers(ctx, s.db, oid, spec.triggers); err != nil {
 			return err
 		}
 	}
@@ -449,4 +474,51 @@ func normalizeSQLWhitespace(s string) string {
 		}
 	}
 	return string(out)
+}
+
+func validateTriggers(ctx context.Context, db *sql.DB, oid string, expected map[string]triggerSpec) error {
+	if len(expected) == 0 {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT t.tgname, p.proname, t.tgenabled::text, t.tgtype::bigint
+		FROM pg_catalog.pg_trigger t
+		JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+		WHERE t.tgrelid = $1::oid AND NOT t.tgisinternal`, oid)
+	if err != nil {
+		return dbError(ctx, err)
+	}
+	defer rows.Close()
+	type foundTrigger struct {
+		function string
+		enabled  string
+		typeMask int64
+		count    int
+	}
+	found := map[string]*foundTrigger{}
+	for rows.Next() {
+		var name, function, enabled string
+		var typeMask int64
+		if err := rows.Scan(&name, &function, &enabled, &typeMask); err != nil {
+			return dbError(ctx, err)
+		}
+		entry := found[name]
+		if entry == nil {
+			entry = &foundTrigger{}
+			found[name] = entry
+		}
+		entry.function = function
+		entry.enabled = enabled
+		entry.typeMask = typeMask
+		entry.count++
+	}
+	if err := rows.Err(); err != nil {
+		return dbError(ctx, err)
+	}
+	for name, want := range expected {
+		got := found[name]
+		if got == nil || got.count != 1 || got.enabled != "O" || got.function != want.function || got.typeMask != want.typeMask {
+			return ErrUnavailable
+		}
+	}
+	return nil
 }
