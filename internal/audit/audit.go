@@ -92,7 +92,7 @@ func (l *Ledger) AppendContext(ctx context.Context, ev Event) (Record, error) {
 	if l.now == nil {
 		return Record{}, ErrUnavailable
 	}
-	if err := ev.Validate(); err != nil {
+	if err := validateEventForVersion(ev, FormatV2); err != nil {
 		return Record{}, err
 	}
 
@@ -107,9 +107,10 @@ func (l *Ledger) AppendContext(ctx context.Context, ev Event) (Record, error) {
 		return Record{}, ErrClock
 	}
 	rec := Record{
-		Sequence: uint64(len(l.records)) + 1,
-		At:       now.UTC(),
-		Event:    ev,
+		Sequence:      uint64(len(l.records)) + 1,
+		FormatVersion: FormatV2,
+		At:            now.UTC(),
+		Event:         ev,
 	}
 	if len(l.records) == 0 {
 		rec.PreviousHash = GenesisHash

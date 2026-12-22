@@ -140,6 +140,7 @@ type Event struct {
 	ApprovalID        string
 	AgentID           string
 	ToolName          string
+	TenantID          string
 	ActionFingerprint string
 	ReviewerID        string
 	ReasonCode        ReasonCode
@@ -163,6 +164,9 @@ func (e Event) Validate() error {
 	}
 	if !validToolName(e.ToolName) {
 		return fmt.Errorf("%w: tool name", ErrInvalidEvent)
+	}
+	if e.TenantID != "" && !validTenantID(e.TenantID) {
+		return fmt.Errorf("%w: tenant ID", ErrInvalidEvent)
 	}
 	if !ValidActionFingerprint(e.ActionFingerprint) {
 		return fmt.Errorf("%w: action fingerprint", ErrInvalidEvent)
@@ -265,6 +269,19 @@ func validToolName(s string) bool {
 		}
 	}
 	return !segmentStart
+}
+
+func validTenantID(s string) bool {
+	if len(s) < 3 || len(s) > 34 || s[0] != 't' || s[1] != '_' {
+		return false
+	}
+	for i := 2; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' && (c < 'a' || c > 'z') {
+			return false
+		}
+	}
+	return true
 }
 
 func validReviewerID(s string) bool {

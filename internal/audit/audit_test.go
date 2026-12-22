@@ -261,7 +261,7 @@ func TestInvalidEventRejection(t *testing.T) {
 }
 
 func TestNoSensitiveDataInRecords(t *testing.T) {
-	wantEventFields := []string{"Type", "ApprovalID", "AgentID", "ToolName", "ActionFingerprint", "ReviewerID", "ReasonCode"}
+	wantEventFields := []string{"Type", "ApprovalID", "AgentID", "ToolName", "TenantID", "ActionFingerprint", "ReviewerID", "ReasonCode"}
 	eventType := reflect.TypeOf(Event{})
 	if eventType.NumField() != len(wantEventFields) {
 		t.Fatalf("Event has %d fields, want %d fixed fields", eventType.NumField(), len(wantEventFields))
@@ -272,7 +272,7 @@ func TestNoSensitiveDataInRecords(t *testing.T) {
 		}
 	}
 
-	wantRecordFields := []string{"Sequence", "At", "Event", "PreviousHash", "Hash"}
+	wantRecordFields := []string{"Sequence", "FormatVersion", "At", "Event", "PreviousHash", "Hash"}
 	recordType := reflect.TypeOf(Record{})
 	if recordType.NumField() != len(wantRecordFields) {
 		t.Fatalf("Record has %d fields, want %d fixed fields", recordType.NumField(), len(wantRecordFields))

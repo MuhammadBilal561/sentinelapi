@@ -293,7 +293,7 @@ func applyDurableMigration(t *testing.T, adminDSN string) {
 		t.Fatal("cannot connect to the PostgreSQL test database for durable migration")
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	for _, name := range []string{"0002_durable_approval_audit.sql", "0003_approval_authorization_binding.sql"} {
+	for _, name := range []string{"0002_durable_approval_audit.sql", "0003_approval_authorization_binding.sql", "0004_audit_v3_tenant_attribution.sql"} {
 		migration, err := os.ReadFile(filepath.Join(repoRoot(), "migrations", name))
 		if err != nil {
 			t.Fatal(err)
@@ -637,7 +637,7 @@ func TestPostgresOwnershipIntegration(t *testing.T) {
 	t.Run("durable audit persistence and restart", func(t *testing.T) {
 		adminExec(t, db, "reset durable audit", `TRUNCATE public.audit_events`)
 		adminExec(t, db, "reset durable approvals", `TRUNCATE public.approval_records`)
-		adminExec(t, db, "reset durable head", `UPDATE public.audit_chain_head SET sequence = 0, hash = 'sha256:0000000000000000000000000000000000000000000000000000000000000000', updated_at = now() WHERE id = 1`)
+		adminExec(t, db, "reset durable head", `UPDATE public.audit_chain_head SET sequence = 0, hash = 'sha256:0000000000000000000000000000000000000000000000000000000000000000', format_version = 2, updated_at = now() WHERE id = 1`)
 		openLedger := func() (*persistence.Store, *audit.Ledger) {
 			store, err := persistence.NewPostgresStore(context.Background(), ownership.PostgresConfig{DatabaseURL: approvalAuditDSN})
 			if err != nil {
