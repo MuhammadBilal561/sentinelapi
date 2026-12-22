@@ -83,9 +83,27 @@ func newDurableHarness(t *testing.T) *durableHarness {
 
 func (h *durableHarness) reset(t *testing.T) {
 	t.Helper()
-	adminExec(t, h.admin, "reset approval records", `TRUNCATE public.approval_records`)
-	adminExec(t, h.admin, "reset audit events", `TRUNCATE public.audit_events`)
-	adminExec(t, h.admin, "reset audit head", `UPDATE public.audit_chain_head SET sequence = 0, hash = $1, updated_at = now() WHERE id = 1`, audit.GenesisHash)
+	tx, err := h.admin.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Test reset must restore genesis even after a test has activated v3.
+	if _, err := tx.Exec(`SET LOCAL session_replication_role = replica`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`TRUNCATE public.approval_records`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`TRUNCATE public.audit_events`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`UPDATE public.audit_chain_head SET sequence = 0, hash = $1, format_version = 2, updated_at = now() WHERE id = 1`, audit.GenesisHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (h *durableHarness) open(t *testing.T, clock *durableClock) (*approval.Manager, *audit.Ledger, *persistence.Store) {
@@ -782,7 +800,7 @@ func restoreAuditBackup(t *testing.T, admin *sql.DB, events, head string) {
 		t.Errorf("cannot restore audit events: %v", err)
 		return
 	}
-	if _, err := tx.Exec(`UPDATE public.audit_chain_head h SET sequence = b.sequence, hash = b.hash, updated_at = b.updated_at FROM public.` + quoteIdent(head) + ` b WHERE h.id = b.id`); err != nil {
+	if _, err := tx.Exec(`UPDATE public.audit_chain_head h SET sequence = b.sequence, hash = b.hash, format_version = b.format_version, updated_at = b.updated_at FROM public.` + quoteIdent(head) + ` b WHERE h.id = b.id`); err != nil {
 		t.Errorf("cannot restore audit head: %v", err)
 		return
 	}
@@ -1630,7 +1648,7 @@ func TestDurableAuditVersionMetadataAndGuard(t *testing.T) {
 
 	v3 := audit.Record{
 		Sequence: head.Sequence + 1, FormatVersion: audit.FormatV3,
-		At: time.Now().UTC(), PreviousHash: head.Hash,
+		At: time.Now().UTC().Truncate(time.Microsecond), PreviousHash: head.Hash,
 		Event: audit.Event{
 			Type: audit.EventPolicyAllowed, AgentID: "support_bot", ToolName: "payments.refund",
 			TenantID: "t_acme", ActionFingerprint: "sha256:0000000000000000000000000000000000000000000000000000000000000000",

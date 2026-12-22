@@ -637,7 +637,7 @@ func TestPostgresOwnershipIntegration(t *testing.T) {
 	t.Run("durable audit persistence and restart", func(t *testing.T) {
 		adminExec(t, db, "reset durable audit", `TRUNCATE public.audit_events`)
 		adminExec(t, db, "reset durable approvals", `TRUNCATE public.approval_records`)
-		adminExec(t, db, "reset durable head", `UPDATE public.audit_chain_head SET sequence = 0, hash = 'sha256:0000000000000000000000000000000000000000000000000000000000000000', updated_at = now() WHERE id = 1`)
+		adminExec(t, db, "reset durable head", `UPDATE public.audit_chain_head SET sequence = 0, hash = 'sha256:0000000000000000000000000000000000000000000000000000000000000000', format_version = 2, updated_at = now() WHERE id = 1`)
 		openLedger := func() (*persistence.Store, *audit.Ledger) {
 			store, err := persistence.NewPostgresStore(context.Background(), ownership.PostgresConfig{DatabaseURL: approvalAuditDSN})
 			if err != nil {

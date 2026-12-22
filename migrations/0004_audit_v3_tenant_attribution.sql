@@ -25,9 +25,9 @@ END
 $$;
 
 UPDATE public.audit_chain_head h
-SET format_version = COALESCE(
-    (SELECT e.format_version FROM public.audit_events e ORDER BY e.sequence DESC LIMIT 1),
-    2
+SET format_version = GREATEST(
+    h.format_version,
+    COALESCE((SELECT e.format_version FROM public.audit_events e ORDER BY e.sequence DESC LIMIT 1), 2)
 )
 WHERE h.id = 1;
 
