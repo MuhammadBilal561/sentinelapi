@@ -117,6 +117,23 @@ func TestRunServesAndShutsDownGracefully(t *testing.T) {
 		t.Fatalf("shutdown summaries = %d, want 1", len(shutdownEntries))
 	}
 	requireSummary(t, shutdownEntries[0], "shutdown_summary", "success", "signal")
+	readinessEntries := logEntries(t, out.String(), "readiness_transition")
+	if len(readinessEntries) != 2 {
+		t.Fatalf("readiness transitions = %d, want 2: %s", len(readinessEntries), out.String())
+	}
+	for i, want := range []struct{ outcome, reason string }{
+		{"ready", "startup_complete"},
+		{"not_ready", "shutdown"},
+	} {
+		entry := readinessEntries[i]
+		if entry["outcome"] != want.outcome || entry["reason"] != want.reason {
+			t.Fatalf("readiness transition %d = %v, want outcome=%s reason=%s",
+				i, entry, want.outcome, want.reason)
+		}
+		if _, ok := entry["request_id"]; ok {
+			t.Fatalf("lifecycle readiness transition %d unexpectedly has request_id: %v", i, entry)
+		}
+	}
 }
 
 // A genuine shutdown failure must be reported, not hidden. http.Server.Shutdown
