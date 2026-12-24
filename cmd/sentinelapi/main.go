@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/MuhammadBilal561/sentinelapi/internal/agents"
 	"github.com/MuhammadBilal561/sentinelapi/internal/api"
@@ -61,6 +62,7 @@ func main() {
 // fails. It returns the process exit code. Logs go to stdout; configuration
 // errors, which occur before logging is set up, go to stderr.
 func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer) int {
+	startupStarted := time.Now()
 	cfg, err := config.Load(lookup)
 	if err != nil {
 		fmt.Fprintf(stderr, "sentinelapi: invalid configuration:\n%v\n", err)
@@ -116,6 +118,12 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 	var readinessDependencies []readinessDependency
 	var resourceOwnership ownership.Provider
 	var closeOwnership func() error
+	cleanupOwnership := func() bool { return true }
+	cleanupApprovalAudit := func() bool { return true }
+	cleanupDurable := func() bool {
+		return cleanupAll(cleanupApprovalAudit, cleanupOwnership)
+	}
+	defer cleanupDurable()
 	switch ownership.Backend(cfg.ResourceOwnershipBackend) {
 	case ownership.BackendStatic:
 		staticProvider, err := ownership.Load(cfg.ResourceOwnershipPath)
@@ -142,13 +150,12 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 		logger.Error("invalid resource ownership backend")
 		return exitConfig
 	}
-	if closeOwnership != nil {
-		defer func() {
-			if err := closeOwnership(); err != nil {
-				logger.Error("cannot close resource ownership database pool")
-			}
-		}()
-	}
+	cleanupOwnership = onceCleanup(func() bool {
+		if closeOwnership == nil {
+			return true
+		}
+		return closePool(logger, "resource ownership", closeOwnership)
+	})
 
 	executors, err := executor.NewMockRegistry()
 	if err != nil {
@@ -174,11 +181,9 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 			logApprovalAuditStartupFailure(logger, err)
 			return exitConfig
 		}
-		defer func() {
-			if closeErr := store.Close(); closeErr != nil {
-				logger.Error("cannot close approval/audit database pool")
-			}
-		}()
+		cleanupApprovalAudit = onceCleanup(func() bool {
+			return closePool(logger, "approval/audit", store.Close)
+		})
 		ledger, err = audit.New(audit.Config{Backend: store})
 		if err == nil {
 			approvals, err = approval.New(approval.Config{Capacity: approvalCapacity, Audit: ledger, Store: store})
@@ -242,29 +247,132 @@ func run(ctx context.Context, lookup config.LookupFunc, stdout, stderr io.Writer
 
 	health.SetReady(true)
 	logger.Info("server listening", "addr", ln.Addr().String(), "log_level", cfg.LogLevel.String())
+	logger.Info("startup summary",
+		"event", "startup_summary",
+		"outcome", "success",
+		"duration_ms", time.Since(startupStarted).Milliseconds(),
+		"readiness_dependencies", len(readinessDependencies),
+	)
 
 	select {
-	case err := <-serveErr:
+	case <-serveErr:
 		// Serve only returns on its own when something went wrong.
-		logger.Error("server stopped unexpectedly", "error", err.Error())
+		logger.Error("server stopped unexpectedly",
+			"event", "server_stopped",
+			"outcome", "failure",
+			"reason", "serve_error",
+		)
 		return exitRuntime
 	case <-ctx.Done():
 	}
 
+	shutdownStarted := time.Now()
 	logger.Info("shutdown signal received", "timeout", cfg.ShutdownTimeout.String())
 	health.SetReady(false)
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	return shutdownRun(logger, srv, serveErr, cfg.ShutdownTimeout, cleanupDurable, shutdownStarted)
+}
+
+type shutdownServer interface {
+	Shutdown(context.Context) error
+	Close() error
+}
+
+func shutdownRun(
+	logger *slog.Logger,
+	srv shutdownServer,
+	serveErr <-chan error,
+	timeout time.Duration,
+	cleanup func() bool,
+	started time.Time,
+) int {
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("graceful shutdown failed, closing connections", "error", err.Error())
 		_ = srv.Close()
+		cleanupOK := cleanup()
+		logger.Error("graceful shutdown failed, closing connections",
+			"event", "shutdown_summary",
+			"outcome", "failure",
+			"reason", shutdownReason(err, shutdownCtx),
+			"cleanup_outcome", cleanupOutcome(cleanupOK),
+			"duration_ms", time.Since(started).Milliseconds(),
+		)
 		return exitRuntime
 	}
 	if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
-		logger.Error("server error during shutdown", "error", err.Error())
+		cleanupOK := cleanup()
+		logger.Error("server error during shutdown",
+			"event", "shutdown_summary",
+			"outcome", "failure",
+			"reason", "serve_error",
+			"cleanup_outcome", cleanupOutcome(cleanupOK),
+			"duration_ms", time.Since(started).Milliseconds(),
+		)
 		return exitRuntime
 	}
-	logger.Info("shutdown complete")
+	cleanupOK := cleanup()
+	if cleanupOK {
+		logger.Info("shutdown complete",
+			"event", "shutdown_summary",
+			"outcome", "success",
+			"reason", "signal",
+			"cleanup_outcome", "success",
+			"duration_ms", time.Since(started).Milliseconds(),
+		)
+	} else {
+		logger.Error("shutdown cleanup failed",
+			"event", "shutdown_summary",
+			"outcome", "failure",
+			"reason", "cleanup_error",
+			"cleanup_outcome", "failure",
+			"duration_ms", time.Since(started).Milliseconds(),
+		)
+	}
 	return exitOK
+}
+
+func cleanupOutcome(ok bool) string {
+	if ok {
+		return "success"
+	}
+	return "failure"
+}
+
+func cleanupAll(approvalAudit, ownershipCleanup func() bool) bool {
+	approvalOK := approvalAudit()
+	ownershipOK := ownershipCleanup()
+	return approvalOK && ownershipOK
+}
+
+func onceCleanup(cleanup func() bool) func() bool {
+	done := false
+	result := false
+	return func() bool {
+		if done {
+			return result
+		}
+		done = true
+		result = cleanup()
+		return result
+	}
+}
+
+func shutdownReason(err error, ctx context.Context) string {
+	if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		return "timeout"
+	}
+	return "shutdown_error"
+}
+
+func closePool(logger *slog.Logger, name string, closeFn func() error) bool {
+	if closeFn == nil {
+		return true
+	}
+	if err := closeFn(); err != nil {
+		logger.Error("cannot close " + name + " database pool")
+		return false
+	}
+	logger.Debug(name + " database pool closed")
+	return true
 }

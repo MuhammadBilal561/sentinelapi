@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -102,9 +104,19 @@ func TestRunServesAndShutsDownGracefully(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("run did not return after shutdown signal")
 	}
-	if !strings.Contains(out.String(), "shutdown complete") {
-		t.Errorf("logs missing shutdown complete: %s", out.String())
+	startupEntries := logEntries(t, out.String(), "startup_summary")
+	if len(startupEntries) != 1 {
+		t.Fatalf("startup summaries = %d, want 1", len(startupEntries))
 	}
+	requireSummary(t, startupEntries[0], "startup_summary", "success", "")
+	if deps, ok := startupEntries[0]["readiness_dependencies"].(float64); !ok || deps < 0 {
+		t.Fatalf("readiness_dependencies = %v, want non-negative number", startupEntries[0]["readiness_dependencies"])
+	}
+	shutdownEntries := logEntries(t, out.String(), "shutdown_summary")
+	if len(shutdownEntries) != 1 {
+		t.Fatalf("shutdown summaries = %d, want 1", len(shutdownEntries))
+	}
+	requireSummary(t, shutdownEntries[0], "shutdown_summary", "success", "signal")
 }
 
 // A genuine shutdown failure must be reported, not hidden. http.Server.Shutdown
@@ -137,9 +149,14 @@ func TestRunReportsGracefulShutdownFailure(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("run did not return after shutdown signal")
 	}
-	if !strings.Contains(out.String(), "graceful shutdown failed") {
-		t.Errorf("logs missing graceful shutdown failure: %s", out.String())
+	if got := len(logEntries(t, out.String(), "startup_summary")); got != 1 {
+		t.Fatalf("startup summaries = %d, want 1", got)
 	}
+	failedEntries := logEntries(t, out.String(), "shutdown_summary")
+	if len(failedEntries) != 1 {
+		t.Fatalf("shutdown summaries = %d, want 1", len(failedEntries))
+	}
+	requireSummary(t, failedEntries[0], "shutdown_summary", "failure", "timeout")
 }
 
 // newTestClient returns an HTTP client that never reuses connections, so no
@@ -209,4 +226,316 @@ func startServer(t *testing.T, addr string, shutdownTimeout time.Duration) (stri
 	cancel()
 	t.Fatalf("server did not report listening; logs: %s %s", out.String(), errOut.String())
 	return "", nil, nil, nil
+}
+
+func logEntries(t *testing.T, logs, event string) []map[string]any {
+	t.Helper()
+	var entries []map[string]any
+	for _, line := range strings.Split(logs, "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) == nil && entry["event"] == event {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+func TestClosePoolDiagnostics(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	if ok := closePool(logger, "approval/audit", func() error { return nil }); !ok {
+		t.Fatal("successful pool close reported failure")
+	}
+	logEntry(t, logs.String(), "approval/audit database pool closed")
+	logs.Reset()
+	if ok := closePool(logger, "approval/audit", func() error { return errors.New("secret database detail") }); ok {
+		t.Fatal("failed pool close reported success")
+	}
+	entry := logEntry(t, logs.String(), "cannot close approval/audit database pool")
+	if strings.Contains(entry["msg"].(string), "secret") {
+		t.Fatal("pool close error leaked details")
+	}
+}
+
+func TestShutdownReason(t *testing.T) {
+	if got := shutdownReason(context.DeadlineExceeded, context.Background()); got != "timeout" {
+		t.Fatalf("deadline reason = %s", got)
+	}
+	if got := shutdownReason(errors.New("other"), context.Background()); got != "shutdown_error" {
+		t.Fatalf("other reason = %s", got)
+	}
+}
+
+func logEntry(t *testing.T, logs, message string) map[string]any {
+	t.Helper()
+	for _, line := range strings.Split(logs, "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == message {
+			return entry
+		}
+	}
+	t.Fatalf("log entry %q not found in: %s", message, logs)
+	return nil
+}
+
+func requireSummary(t *testing.T, entry map[string]any, event, outcome, reason string) {
+	t.Helper()
+	if entry["event"] != event || entry["outcome"] != outcome {
+		t.Fatalf("summary = %+v, want event=%s outcome=%s", entry, event, outcome)
+	}
+	if reason != "" && entry["reason"] != reason {
+		t.Fatalf("summary reason = %v, want %s", entry["reason"], reason)
+	}
+	duration, ok := entry["duration_ms"].(float64)
+	if !ok || duration < 0 {
+		t.Fatalf("summary duration_ms = %v, want non-negative number", entry["duration_ms"])
+	}
+}
+
+func TestCleanupAllAttemptsBothInOrder(t *testing.T) {
+	cases := []struct {
+		name        string
+		approvalOK  bool
+		ownershipOK bool
+		want        bool
+	}{
+		{"both succeed", true, true, true},
+		{"approval fails", false, true, false},
+		{"ownership fails", true, false, false},
+		{"both fail", false, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			got := cleanupAll(
+				func() bool { calls = append(calls, "approval"); return tc.approvalOK },
+				func() bool { calls = append(calls, "ownership"); return tc.ownershipOK },
+			)
+			if got != tc.want {
+				t.Fatalf("cleanupAll = %v, want %v", got, tc.want)
+			}
+			if strings.Join(calls, ",") != "approval,ownership" {
+				t.Fatalf("cleanup call order = %v", calls)
+			}
+		})
+	}
+}
+
+func TestOnceCleanupCachesFirstResult(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		calls := 0
+		cleanup := onceCleanup(func() bool {
+			calls++
+			return first
+		})
+		if got := cleanup(); got != first {
+			t.Fatalf("first cleanup result = %v, want %v", got, first)
+		}
+		if got := cleanup(); got != first {
+			t.Fatalf("cached cleanup result = %v, want %v", got, first)
+		}
+		if calls != 1 {
+			t.Fatalf("cleanup calls = %d, want 1", calls)
+		}
+	}
+	if cleanupOutcome(true) != "success" || cleanupOutcome(false) != "failure" {
+		t.Fatal("cleanupOutcome returned an unexpected fixed value")
+	}
+}
+
+type fakeShutdownServer struct {
+	shutdown    func(context.Context) error
+	closeCalled bool
+}
+
+func (f *fakeShutdownServer) Shutdown(ctx context.Context) error {
+	if f.shutdown == nil {
+		return nil
+	}
+	return f.shutdown(ctx)
+}
+
+func (f *fakeShutdownServer) Close() error {
+	f.closeCalled = true
+	return nil
+}
+
+func newTestLogger(out io.Writer) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
+func TestShutdownRunCleanupOutcomes(t *testing.T) {
+	cases := []struct {
+		name          string
+		approvalOK    bool
+		ownershipOK   bool
+		wantOutcome   string
+		wantReason    string
+		wantCleanup   string
+		wantCleanupOK bool
+	}{
+		{"both succeed", true, true, "success", "signal", "success", true},
+		{"approval fails", false, true, "failure", "cleanup_error", "failure", false},
+		{"ownership fails", true, false, "failure", "cleanup_error", "failure", false},
+		{"both fail", false, false, "failure", "cleanup_error", "failure", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			serveErr := make(chan error, 1)
+			serveErr <- http.ErrServerClosed
+			var calls []string
+			approval := onceCleanup(func() bool {
+				calls = append(calls, "approval")
+				return tc.approvalOK
+			})
+			ownership := onceCleanup(func() bool {
+				calls = append(calls, "ownership")
+				return tc.ownershipOK
+			})
+			cleanup := func() bool {
+				return cleanupAll(approval, ownership)
+			}
+			code := shutdownRun(newTestLogger(&logs), &fakeShutdownServer{}, serveErr, time.Second, cleanup, time.Now())
+			if code != exitOK {
+				t.Fatalf("exit code = %d, want %d; logs: %s", code, exitOK, logs.String())
+			}
+			entries := logEntries(t, logs.String(), "shutdown_summary")
+			if len(entries) != 1 {
+				t.Fatalf("shutdown summaries = %d, want 1; logs: %s", len(entries), logs.String())
+			}
+			requireSummary(t, entries[0], "shutdown_summary", tc.wantOutcome, tc.wantReason)
+			if entries[0]["cleanup_outcome"] != tc.wantCleanup {
+				t.Fatalf("cleanup_outcome = %v, want %s", entries[0]["cleanup_outcome"], tc.wantCleanup)
+			}
+			if strings.Join(calls, ",") != "approval,ownership" {
+				t.Fatalf("cleanup call order = %v, want approval,ownership", calls)
+			}
+			if after := cleanup(); after != tc.wantCleanupOK {
+				t.Fatalf("deferred cleanup result = %v, want %v", after, tc.wantCleanupOK)
+			}
+			if strings.Join(calls, ",") != "approval,ownership" {
+				t.Fatalf("deferred cleanup repeated calls: %v", calls)
+			}
+			if got := len(logEntries(t, logs.String(), "shutdown_summary")); got != 1 {
+				t.Fatalf("shutdown summaries after deferred cleanup = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestShutdownRunFailureReasons(t *testing.T) {
+	cases := []struct {
+		name       string
+		shutdown   func(context.Context) error
+		serveErr   error
+		wantReason string
+	}{
+		{
+			name: "timeout",
+			shutdown: func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+			serveErr:   http.ErrServerClosed,
+			wantReason: "timeout",
+		},
+		{
+			name: "other shutdown error",
+			shutdown: func(context.Context) error {
+				return errors.New("postgres://user:secret@host/db shutdown detail")
+			},
+			serveErr:   http.ErrServerClosed,
+			wantReason: "shutdown_error",
+		},
+		{
+			name:       "serve error during shutdown",
+			shutdown:   func(context.Context) error { return nil },
+			serveErr:   errors.New("serve secret failure detail"),
+			wantReason: "serve_error",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			serveErr := make(chan error, 1)
+			if tc.serveErr != nil {
+				serveErr <- tc.serveErr
+			}
+			srv := &fakeShutdownServer{shutdown: tc.shutdown}
+			cleanupCalls := 0
+			cleanup := func() bool {
+				cleanupCalls++
+				return true
+			}
+			code := shutdownRun(newTestLogger(&logs), srv, serveErr, 10*time.Millisecond, cleanup, time.Now())
+			if code != exitRuntime {
+				t.Fatalf("exit code = %d, want %d; logs: %s", code, exitRuntime, logs.String())
+			}
+			entries := logEntries(t, logs.String(), "shutdown_summary")
+			if len(entries) != 1 {
+				t.Fatalf("shutdown summaries = %d, want 1; logs: %s", len(entries), logs.String())
+			}
+			requireSummary(t, entries[0], "shutdown_summary", "failure", tc.wantReason)
+			if entries[0]["cleanup_outcome"] != "success" {
+				t.Fatalf("cleanup_outcome = %v, want success", entries[0]["cleanup_outcome"])
+			}
+			if cleanupCalls != 1 {
+				t.Fatalf("cleanup calls = %d, want 1", cleanupCalls)
+			}
+			logsText := logs.String()
+			for _, secret := range []string{"secret", "postgres://"} {
+				if strings.Contains(logsText, secret) {
+					t.Fatalf("shutdown summary leaked raw error detail %q: %s", secret, logsText)
+				}
+			}
+			if tc.wantReason != "serve_error" && !srv.closeCalled {
+				t.Fatal("failed shutdown did not close server connections")
+			}
+		})
+	}
+}
+
+func TestShutdownRunSummaryFollowsCleanup(t *testing.T) {
+	var logs bytes.Buffer
+	serveErr := make(chan error, 1)
+	serveErr <- http.ErrServerClosed
+	approval := onceCleanup(func() bool {
+		time.Sleep(25 * time.Millisecond)
+		logs.WriteString("approval-cleanup-complete\n")
+		return true
+	})
+	ownership := onceCleanup(func() bool {
+		time.Sleep(25 * time.Millisecond)
+		logs.WriteString("ownership-cleanup-complete\n")
+		return true
+	})
+	code := shutdownRun(newTestLogger(&logs),
+		&fakeShutdownServer{},
+		serveErr,
+		time.Second,
+		func() bool { return cleanupAll(approval, ownership) },
+		time.Now(),
+	)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d; logs: %s", code, exitOK, logs.String())
+	}
+	text := logs.String()
+	approvalIndex := strings.Index(text, "approval-cleanup-complete")
+	ownershipIndex := strings.Index(text, "ownership-cleanup-complete")
+	summaryIndex := strings.Index(text, `"event":"shutdown_summary"`)
+	if approvalIndex < 0 || ownershipIndex < 0 || summaryIndex < 0 {
+		t.Fatalf("logs missing cleanup markers or shutdown summary: %s", text)
+	}
+	if !(approvalIndex < ownershipIndex && ownershipIndex < summaryIndex) {
+		t.Fatalf("cleanup and summary ordering is wrong: %s", text)
+	}
+	entries := logEntries(t, text, "shutdown_summary")
+	if len(entries) != 1 {
+		t.Fatalf("shutdown summaries = %d, want 1", len(entries))
+	}
+	requireSummary(t, entries[0], "shutdown_summary", "success", "signal")
+	if duration, ok := entries[0]["duration_ms"].(float64); !ok || duration < 35 {
+		t.Fatalf("duration_ms = %v, want at least 35 to include both cleanups", entries[0]["duration_ms"])
+	}
 }
