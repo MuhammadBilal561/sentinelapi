@@ -433,6 +433,39 @@ Authentication and authorization failures add no separate log line; the
 access-log status code is the only trace. Application logs are not an audit
 ledger.
 
+Readiness is observable through transition-only structured events without
+changing `/readyz` or `/healthz` status codes, bodies or dependency policy:
+
+- `event=readiness_transition` records aggregate changes with
+  `outcome=ready|not_ready`, `reason=startup_complete|dependency_failure|dependency_recovery|shutdown`,
+  and the server-generated `request_id` when a `/readyz` probe caused the
+  change. Startup and shutdown transitions have no `request_id` because there
+  is no HTTP request.
+- `event=readiness_dependency_transition` records a dependency change with
+  `outcome=healthy|unhealthy`, its fixed startup-registered `dependency` name,
+  and the server-generated `request_id` of the `/readyz` probe that observed
+  it.
+
+Events are emitted only when observed state changes. Repeated `/readyz` probes
+in the same healthy or unhealthy state emit no additional readiness transition
+logs; the normal access log still records each request. Initial
+unknown-to-healthy observations emit no dependency event, and recovery is
+logged only after an observed unhealthy state. Checks run sequentially in
+registration order under one 2-second timeout and stop at the first failure, so
+a dependency that was not executed is never reported as changed. Caller
+cancellation returns `503` without recording a false dependency failure; an
+internal readiness timeout counts as a failure. Transition logs contain no
+check error text, SQL, connection strings, credentials, request bodies or
+headers.
+
+With no registered dependencies, opening the startup gate emits
+`readiness_transition` with `outcome=ready` and `reason=startup_complete`; with
+dependencies it is emitted after the first fully passing `/readyz` probe.
+Shutdown closes the gate, emits `outcome=not_ready` and `reason=shutdown` if
+aggregate readiness was ready, and prevents in-flight probes from emitting
+stale transitions. `/readyz` then returns `503 {"status":"not_ready"}` while
+`/healthz` remains `200 {"status":"ok"}`.
+
 ### Current security limitations
 
 - The reviewer approval API uses operator-issued reviewer API keys. It does not

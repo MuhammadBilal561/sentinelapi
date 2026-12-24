@@ -120,8 +120,17 @@ func TestReadyzFailingCheckIsNotReadyAndNotLeaked(t *testing.T) {
 	if strings.Contains(logs.String(), secretCause) {
 		t.Fatalf("logs leaked the dependency error: %s", logs.String())
 	}
-	if !strings.Contains(logs.String(), "approval_audit_postgres") {
+	if !strings.Contains(logs.String(), `"event":"readiness_dependency_transition"`) {
+		t.Fatalf("logs missing dependency transition event: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), `"outcome":"unhealthy"`) {
+		t.Fatalf("logs missing unhealthy outcome: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), `"dependency":"approval_audit_postgres"`) {
 		t.Fatalf("logs do not name the failed dependency: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), `"msg":"readiness check failed"`) {
+		t.Fatalf("logs still contain the old per-request failure event: %s", logs.String())
 	}
 }
 
@@ -347,8 +356,14 @@ func TestReadyzMultipleChecksAndLiveness(t *testing.T) {
 	if rec := do(handler, http.MethodGet, "/healthz"); rec.Code != http.StatusOK {
 		t.Fatalf("healthz status = %d, want 200", rec.Code)
 	}
-	if strings.Contains(logs.String(), "secret sql detail") || !strings.Contains(logs.String(), "approval_audit_postgres") {
+	if strings.Contains(logs.String(), "secret sql detail") || !strings.Contains(logs.String(), `"dependency":"approval_audit_postgres"`) {
 		t.Fatalf("readiness logs = %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), `"event":"readiness_dependency_transition"`) {
+		t.Fatalf("readiness logs missing dependency transition: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), `"event":"readiness_transition"`) {
+		t.Fatalf("startup failure must not emit an aggregate readiness transition: %s", logs.String())
 	}
 }
 
