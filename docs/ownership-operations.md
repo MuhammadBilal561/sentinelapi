@@ -2,8 +2,10 @@
 
 This document covers operating the PostgreSQL ownership backend introduced in
 M5.3 and the operator tooling added in M5.4. PostgreSQL ownership is
-authoritative for governed execution; approvals and audit records remain
-in-memory elsewhere in SentinelAPI.
+authoritative for governed execution. Approvals and audit records have a
+separate optional PostgreSQL backend selected with `APPROVAL_AUDIT_BACKEND=postgres`;
+see [approval and audit operations](approval-audit-operations.md) for its
+provisioning and durability limits.
 
 ## 1. Administrative schema migration
 

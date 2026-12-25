@@ -1,6 +1,6 @@
 # Approval and audit operations
 
-M5.5 adds an optional PostgreSQL backend for approvals and the hash-chained audit ledger. Memory remains an explicit development/test backend.
+SentinelAPI can persist approvals and the hash-chained audit ledger in PostgreSQL through `APPROVAL_AUDIT_BACKEND=postgres`; `memory` remains an explicit development/test backend. Approvals carry authorization-binding fingerprints in both the memory and durable approval modes (migration `0003`), and the durable audit schema is versioned with optional tenant attribution (migration `0004`).
 
 ## Provisioning
 
@@ -9,8 +9,12 @@ Apply migrations manually with an administrative connection:
 ```powershell
 $env:RESOURCE_OWNERSHIP_ADMIN_DATABASE_URL = 'postgres://<admin>:<url-encoded-password>@db.example.com:5432/sentinelapi?sslmode=verify-full'
 psql "$env:RESOURCE_OWNERSHIP_ADMIN_DATABASE_URL" -f migrations\0002_durable_approval_audit.sql
+psql "$env:RESOURCE_OWNERSHIP_ADMIN_DATABASE_URL" -f migrations\0003_approval_authorization_binding.sql
+psql "$env:RESOURCE_OWNERSHIP_ADMIN_DATABASE_URL" -f migrations\0004_audit_v3_tenant_attribution.sql
 Remove-Item Env:RESOURCE_OWNERSHIP_ADMIN_DATABASE_URL
 ```
+
+All three migrations are required. Startup schema validation fails without the columns, constraints and triggers they create. Each migration is safe to re-apply.
 
 The application never runs migrations at startup.
 
@@ -32,13 +36,19 @@ The role receives no audit `UPDATE`, `DELETE` or `TRUNCATE`, no approval `DELETE
 
 - `APPROVAL_AUDIT_BACKEND=memory` for development and tests.
 - `APPROVAL_AUDIT_BACKEND=postgres` for durable storage.
-- `APPROVAL_AUDIT_DATABASE_URL` is required only for PostgreSQL mode and must be supplied through a protected secret environment variable.
+- `APPROVAL_AUDIT_DATABASE_URL` is required for the PostgreSQL backend and must not be set when the memory backend is selected; it must be supplied through a protected secret environment variable.
 - `APPROVAL_AUDIT_SCHEMA_TIMEOUT` defaults to `5s` and bounds startup schema validation.
 - `APPROVAL_AUDIT_VERIFY_TIMEOUT` defaults to `30s` and independently bounds full audit-chain verification.
 - `APPROVAL_AUDIT_QUERY_TIMEOUT` defaults to `5s` and bounds ordinary runtime persistence queries.
 Explicitly supplied malformed, zero or negative timeout values are rejected during configuration loading, even when a non-PostgreSQL approval/audit backend is selected. Unset settings retain their defaults.
 
 There is no fallback to either ownership DSN. Remote database connections require `sslmode=verify-full`; `disable` is limited to literal loopback IPs.
+
+## Record format
+
+Durable audit records carry a `format_version`. Format 2 records cannot carry a tenant ID. Format 3 records may carry a validated `tenant_id`, and format version regression is rejected by database triggers. Startup verification and the library verification APIs (`persistence.Store.VerifyContext` and `audit.Ledger.VerifyContext`) accept format 2, format 3 and mixed chains with non-decreasing versions; there is no operator-triggered runtime verification operation.
+
+The service currently appends format 2 records; end-to-end tenant-attributed durable writes are not connected yet.
 
 ## Startup and recovery
 
@@ -48,7 +58,7 @@ Database outage fails closed. Durable reads never become an empty approval list 
 
 ## Durability limits
 
-PostgreSQL durability is not independent tamper-proof storage. A database administrator or sufficiently privileged attacker can replace records and head state. M5.5 adds no external checkpoint, retention, purge, or automatic migration. Storage grows over time.
+PostgreSQL durability is not independent tamper-proof storage. A database administrator or sufficiently privileged attacker can replace records and head state. SentinelAPI provides no external checkpoint, retention, purge, or automatic migration. Storage grows over time.
 
 Switching from memory to PostgreSQL cannot recover approvals or audit events that existed only in a prior process. Plan a maintenance restart and cutover.
 
